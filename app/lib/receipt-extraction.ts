@@ -22,14 +22,26 @@ export function extractReceiptDate(text: string, now = new Date()) {
   return candidates.sort((left, right) => left.index - right.index)[0]?.value || "";
 }
 
+const receiptMonths = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const receiptValidationDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kuala_Lumpur", year: "numeric", month: "2-digit", day: "2-digit" });
+
 export function validateReceiptDraft(value: { merchant?: unknown; date?: unknown; amount?: unknown }, now = new Date()) {
   const merchantValid = typeof value.merchant === "string" && value.merchant.trim().length > 0;
   const amount = Number(value.amount);
-  const amountValid = Number.isFinite(amount) && amount > 0 && amount <= 999_999_999.99;
+  const cents = amount * 100;
+  const amountValid = Number.isFinite(amount) && amount >= 0.01 && amount <= 999_999_999.99 &&
+    Math.abs(cents - Math.round(cents)) <= Number.EPSILON * Math.abs(cents) * 2;
   const dateText = typeof value.date === "string" ? value.date.trim() : "";
-  const dateValue = dateText ? new Date(dateText) : null;
-  const dateValid = Boolean(dateValue && Number.isFinite(dateValue.getTime()) && dateValue.getTime() <= now.getTime() + 36 * 60 * 60 * 1000);
-  const dateLooksUnusual = Boolean(dateValid && dateValue && dateValue.getFullYear() < now.getFullYear() - 7);
+  const iso = dateText.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  // en-MY displays September as "Sept"; earlier records can also say "Sep".
+  const printed = dateText.match(/^(\d{1,2})\s+([a-z]{3}|sept)\s+(\d{4})$/i);
+  const year = Number(iso?.[1] || printed?.[3]);
+  const month = iso ? Number(iso[2]) : printed ? receiptMonths.indexOf(printed[2].slice(0, 3).toLowerCase()) + 1 : 0;
+  const day = Number(iso?.[3] || printed?.[1]);
+  const parsed = validPastOrPresentDate(year, month, day, now);
+  const todayMY = receiptValidationDate.format(now);
+  const dateValid = Boolean(parsed && parsed <= todayMY);
+  const dateLooksUnusual = dateValid && year < Number(todayMY.slice(0, 4)) - 7;
   const blockingFields = [!merchantValid ? "merchant" : "", !amountValid ? "amount" : ""].filter(Boolean);
   return {
     merchantValid,

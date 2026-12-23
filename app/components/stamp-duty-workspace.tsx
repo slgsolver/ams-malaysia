@@ -5,6 +5,8 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import { getReceiptEvidence, saveReceiptEvidence } from "../lib/receipt-evidence";
 import { estimateStampDuty, isValidStampDate, loadStampRecords, STAMP_CATEGORIES, STAMP_DEADLINE_URL, STAMP_GUIDE_URL, STAMP_RULE_VERSION, STSDS_URL, stampDeadline, stampRetentionUntil } from "../lib/stamp-duty";
 import type { StampCategory, StampEntity, StampRecord, StampStatus } from "../lib/stamp-duty";
+import { CheckedDateInput, CheckedInput, CheckedSelect, EntryFeedback, EntryLegend } from "./entry-feedback";
+import { dateEntryCheck, entryCheck, manualConfirmation, manualReview, moneyEntryCheck, notEntered, notVerifiedByHasIl, textEntryCheck } from "../lib/entry-validation";
 
 const fmt = new Intl.NumberFormat("en-MY", { style: "currency", currency: "MYR" });
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kuala_Lumpur", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
@@ -12,6 +14,19 @@ const evidenceKey = (id: string) => `stamp:${id}`;
 
 function emptyRecord(entity: StampEntity): StampRecord {
   return { id: crypto.randomUUID(), entity, title: "", category: "lease", executedAt: "", executionPlace: "malaysia", status: "draft" };
+}
+
+function stampDateCheck(value: string | undefined, after?: string, required = false) {
+  return dateEntryCheck(value, Boolean(value && isValidStampDate(value)), { after: after && isValidStampDate(after) ? after : undefined, required });
+}
+
+function stampMoneyCheck(value: number | undefined, required = false) {
+  return moneyEntryCheck(value, { max: 1_000_000_000_000, required });
+}
+
+function stampFileCheck(file: File | null) {
+  if (!file) return notEntered;
+  return /\.pdf$/i.test(file.name) && file.size > 0 ? manualReview : entryCheck("error", "Choose a non-empty PDF", "请选择非空白 PDF");
 }
 
 const categoryZh: Record<StampCategory, string> = {
@@ -95,6 +110,16 @@ export default function StampDutyWorkspace({ entity, language, onToast }: { enti
     if (item.paidAt && item.paidAt < item.executedAt || item.submittedAt && item.submittedAt < item.executedAt) {
       onToast(zh ? "提交或付款日期不能早于签署日期。" : "Submission/payment date cannot be before signing date."); return;
     }
+    if ([
+      item.category === "lease" ? stampMoneyCheck(item.annualRent) : notEntered,
+      item.category === "lease" ? moneyEntryCheck(item.termMonths, { min: 1, max: 1200, decimals: 0 }) : notEntered,
+      ["shares", "property"].includes(item.category) ? stampMoneyCheck(item.consideration) : notEntered,
+      ["shares", "property"].includes(item.category) ? stampMoneyCheck(item.assessedValue) : notEntered,
+      item.status === "stamped" ? stampMoneyCheck(item.officialDuty, true) : notEntered,
+    ].some((check) => check.state === "error")) {
+      onToast(zh ? "请更正红色的金额或期间。" : "Correct the red amounts or terms.");
+      return;
+    }
     if (file && (!/\.pdf$/i.test(file.name) || file.size < 1)) {
       onToast(zh ? "请选择非空白 PDF。" : "Use a non-empty PDF."); return;
     }
@@ -145,25 +170,26 @@ export default function StampDutyWorkspace({ entity, language, onToast }: { enti
     </section>
 
     {draft && <section className="panel stamp-editor"><div className="panel-head"><div><h3>{scoped.some((item) => item.id === draft.id) ? zh ? "编辑文件记录" : "Edit instrument" : zh ? "新增文件记录" : "Add instrument"}</h3><p>{zh ? "先选择法律性质；无法确定时请保留待人工审核。" : "Choose the legal nature; keep uncertain cases for professional review."}</p></div><button className="text-button" type="button" onClick={() => { setDraft(null); setFile(null); }}>{zh ? "取消" : "Cancel"}</button></div>
+      <EntryLegend />
       <form onSubmit={save}>
         <div className="stamp-form-grid">
-          <label>{zh ? "文件名称" : "Instrument name"}<input required maxLength={160} value={draft.title} onChange={(e) => update("title", e.target.value)} placeholder={zh ? "例如：办公室租赁协议" : "e.g. Office tenancy agreement"} /></label>
-          <label>{zh ? "法律类别" : "Legal category"}<select value={draft.category} onChange={(e) => update("category", e.target.value as StampCategory)}>{STAMP_CATEGORIES.map((item) => <option key={item.id} value={item.id}>{zh ? categoryZh[item.id] : item.label} · {item.section}</option>)}</select></label>
-          <label>{zh ? "签署日期" : "Execution / signing date"}<input required type="date" value={draft.executedAt} onChange={(e) => update("executedAt", e.target.value)} /></label>
-          <label>{zh ? "签署地点" : "Execution place"}<select value={draft.executionPlace} onChange={(e) => update("executionPlace", e.target.value as StampRecord["executionPlace"])}><option value="malaysia">{zh ? "马来西亚" : "Malaysia"}</option><option value="overseas">{zh ? "境外" : "Overseas"}</option></select></label>
-          {draft.executionPlace === "overseas" && <label>{zh ? "首次送达马来西亚日期" : "First received in Malaysia"}<input type="date" value={draft.receivedInMalaysiaAt || ""} onChange={(e) => update("receivedInMalaysiaAt", e.target.value || undefined)} /></label>}
-          {draft.category === "lease" && <><label>{zh ? "平均全年租金及其他年度代价 RM" : "Average annual rent + other yearly consideration (RM)"}<input type="number" min="0" max="1000000000000" step="0.01" value={draft.annualRent ?? ""} onChange={(e) => moneyInput("annualRent", e.target.value)} /></label><label>{zh ? "租期（月）" : "Lease term (months)"}<input type="number" min="1" max="1200" step="1" value={draft.termMonths ?? ""} onChange={(e) => update("termMonths", e.target.value ? Number(e.target.value) : undefined)} /></label><label className="stamp-check"><input type="checkbox" checked={draft.hasPremium || false} onChange={(e) => update("hasPremium", e.target.checked)} />{zh ? "含一次性 premium / fine（转人工计算）" : "Includes lump-sum premium / fine (manual assessment)"}</label></>}
-          {(draft.category === "shares" || draft.category === "property") && <><label>{zh ? "交易代价 RM" : "Consideration (RM)"}<input type="number" min="0" max="1000000000000" step="0.01" value={draft.consideration ?? ""} onChange={(e) => moneyInput("consideration", e.target.value)} /></label><label>{draft.category === "shares" ? zh ? "有依据的股份估值 RM" : "Supported share value (RM)" : zh ? "市场价值 RM" : "Market value (RM)"}<input type="number" min="0" max="1000000000000" step="0.01" value={draft.assessedValue ?? ""} onChange={(e) => moneyInput("assessedValue", e.target.value)} /></label></>}
+          <label>{zh ? "文件名称" : "Instrument name"}<CheckedInput check={textEntryCheck(draft.title)} required maxLength={160} value={draft.title} onChange={(e) => update("title", e.target.value)} placeholder={zh ? "例如：办公室租赁协议" : "e.g. Office tenancy agreement"} /></label>
+          <label>{zh ? "法律类别" : "Legal category"}<CheckedSelect check={manualReview} value={draft.category} onChange={(e) => update("category", e.target.value as StampCategory)}>{STAMP_CATEGORIES.map((item) => <option key={item.id} value={item.id}>{zh ? categoryZh[item.id] : item.label} · {item.section}</option>)}</CheckedSelect></label>
+          <label>{zh ? "签署日期" : "Execution / signing date"}<CheckedDateInput check={stampDateCheck(draft.executedAt)} required value={draft.executedAt} onValueChange={(value) => update("executedAt", value)} /></label>
+          <label>{zh ? "签署地点" : "Execution place"}<CheckedSelect check={manualReview} value={draft.executionPlace} onChange={(e) => update("executionPlace", e.target.value as StampRecord["executionPlace"])}><option value="malaysia">{zh ? "马来西亚" : "Malaysia"}</option><option value="overseas">{zh ? "境外" : "Overseas"}</option></CheckedSelect></label>
+          {draft.executionPlace === "overseas" && <label>{zh ? "首次送达马来西亚日期" : "First received in Malaysia"}<CheckedDateInput check={stampDateCheck(draft.receivedInMalaysiaAt, draft.executedAt)} value={draft.receivedInMalaysiaAt || ""} onValueChange={(value) => update("receivedInMalaysiaAt", value || undefined)} /></label>}
+          {draft.category === "lease" && <><label>{zh ? "平均全年租金及其他年度代价 RM" : "Average annual rent + other yearly consideration (RM)"}<CheckedInput check={stampMoneyCheck(draft.annualRent)} type="number" min="0" max="1000000000000" step="0.01" value={draft.annualRent ?? ""} onChange={(e) => moneyInput("annualRent", e.target.value)} /></label><label>{zh ? "租期（月）" : "Lease term (months)"}<CheckedInput check={moneyEntryCheck(draft.termMonths, { min: 1, max: 1200, decimals: 0 })} type="number" min="1" max="1200" step="1" value={draft.termMonths ?? ""} onChange={(e) => update("termMonths", e.target.value ? Number(e.target.value) : undefined)} /></label><label className="stamp-check"><input type="checkbox" checked={draft.hasPremium || false} onChange={(e) => update("hasPremium", e.target.checked)} />{zh ? "含一次性 premium / fine（转人工计算）" : "Includes lump-sum premium / fine (manual assessment)"}</label></>}
+          {(draft.category === "shares" || draft.category === "property") && <><label>{zh ? "交易代价 RM" : "Consideration (RM)"}<CheckedInput check={stampMoneyCheck(draft.consideration)} type="number" min="0" max="1000000000000" step="0.01" value={draft.consideration ?? ""} onChange={(e) => moneyInput("consideration", e.target.value)} /></label><label>{draft.category === "shares" ? zh ? "有依据的股份估值 RM" : "Supported share value (RM)" : zh ? "市场价值 RM" : "Market value (RM)"}<CheckedInput check={stampMoneyCheck(draft.assessedValue)} type="number" min="0" max="1000000000000" step="0.01" value={draft.assessedValue ?? ""} onChange={(e) => moneyInput("assessedValue", e.target.value)} /></label></>}
           {draft.category === "property" && <><label className="stamp-check"><input type="checkbox" checked={draft.foreignBuyer || false} onChange={(e) => update("foreignBuyer", e.target.checked)} />{zh ? "买方为外国公司，或非公民且非永久居民" : "Foreign company or non-citizen/non-PR buyer"}</label><label className="stamp-check"><input type="checkbox" checked={draft.residential || false} onChange={(e) => update("residential", e.target.checked)} />{zh ? "住宅房地产" : "Residential property"}</label></>}
-          {draft.category === "general" && <label className="stamp-check stamp-wide"><input type="checkbox" checked={draft.generalConfirmed || false} onChange={(e) => update("generalConfirmed", e.target.checked)} />{zh ? "我已检查条款：不是租赁、转让、担保／融资，也已检查特别税目及豁免" : "I checked the clauses: not a lease, transfer or security/financing instrument; special items and exemptions were reviewed"}</label>}
+          {draft.category === "general" && <label className="stamp-check stamp-wide"><input type="checkbox" checked={draft.generalConfirmed || false} onChange={(e) => update("generalConfirmed", e.target.checked)} />{zh ? "我已检查条款：不是租赁、转让、担保／融资，也已检查特别税目及豁免" : "I checked the clauses: not a lease, transfer or security/financing instrument; special items and exemptions were reviewed"}{draft.generalConfirmed && <EntryFeedback check={manualConfirmation} />}</label>}
         </div>
         <div className="stamp-estimate"><div><small>{zh ? "参考税额（非正式评税）" : "Indicative duty · not an assessment"}</small><strong>{estimate?.amount === null ? zh ? "人工审核" : "Manual review" : fmt.format(estimate?.amount || 0)}</strong><span>{zh ? provisionZh[estimate?.provision || ""] || estimate?.provision : estimate?.provision} · {zh ? "可能付款方" : "Likely payer"}: {zh ? payerZh[estimate?.payer || ""] || estimate?.payer : estimate?.payer}</span></div><p><span>{zh ? reviewZh[estimate?.review || ""] || estimate?.review : estimate?.review}</span><br />{zh ? "提交／盖章期限" : "Indicative stamping deadline"}: <b>{due || (draft.executionPlace === "overseas" ? zh ? "需境内收到日期" : "Need Malaysia receipt date" : zh ? "需签署日期" : "Need signing date")}</b> · STSDS {zh ? "阶段" : "phase"} {phase}</p></div>
         <div className="stamp-form-grid">
-          <label>{zh ? "进度" : "Status"}<select value={draft.status} onChange={(e) => update("status", e.target.value as StampStatus)}><option value="draft">{zh ? "草稿／待审核" : "Draft / review"}</option><option value="submitted">{zh ? "已在 MyTax 提交（自行记录）" : "Submitted in MyTax (user-recorded)"}</option><option value="stamped">{zh ? "已盖章（自行记录）" : "Stamped (user-recorded)"}</option></select></label>
-          {(draft.status === "submitted" || draft.status === "stamped") && <label>{zh ? "MyTax 提交日期" : "MyTax submission date"}<input type="date" value={draft.submittedAt || ""} onChange={(e) => update("submittedAt", e.target.value || undefined)} /></label>}
-          {draft.status === "stamped" && <><label>{zh ? "LHDN 实付税额 RM" : "Official duty paid (RM)"}<input type="number" min="0" max="1000000000000" step="0.01" value={draft.officialDuty ?? ""} onChange={(e) => moneyInput("officialDuty", e.target.value)} /></label><label>{zh ? "缴款日期" : "Duty payment date"}<input type="date" value={draft.paidAt || ""} onChange={(e) => update("paidAt", e.target.value || undefined)} /></label><label>{zh ? "盖章证书／参考编号" : "Stamp certificate / reference"}<input maxLength={160} value={draft.certificateReference || ""} onChange={(e) => update("certificateReference", e.target.value)} /></label></>}
-          <label>{zh ? "文件 PDF（留在此浏览器）" : "Instrument PDF (stored in this browser)"}<input type="file" accept=".pdf,application/pdf" onChange={(e) => setFile(e.target.files?.[0] || null)} />{draft.hasEvidence && !file && <small>{draft.fileName || "PDF saved"}</small>}</label>
-          <label className="stamp-wide">{zh ? "审核备注／豁免依据" : "Review notes / exemption reference"}<textarea rows={3} maxLength={1000} value={draft.notes || ""} onChange={(e) => update("notes", e.target.value)} placeholder={zh ? "注明条款、估值资料或须交税务代理审核的问题" : "Document clauses, valuation support or questions for your tax agent"} /></label>
+          <label>{zh ? "进度" : "Status"}<CheckedSelect check={draft.status === "draft" ? manualReview : notVerifiedByHasIl} value={draft.status} onChange={(e) => update("status", e.target.value as StampStatus)}><option value="draft">{zh ? "草稿／待审核" : "Draft / review"}</option><option value="submitted">{zh ? "已在 MyTax 提交（自行记录）" : "Submitted in MyTax (user-recorded)"}</option><option value="stamped">{zh ? "已盖章（自行记录）" : "Stamped (user-recorded)"}</option></CheckedSelect></label>
+          {(draft.status === "submitted" || draft.status === "stamped") && <label>{zh ? "MyTax 提交日期" : "MyTax submission date"}<CheckedDateInput check={stampDateCheck(draft.submittedAt, draft.executedAt, draft.status === "submitted")} value={draft.submittedAt || ""} onValueChange={(value) => update("submittedAt", value || undefined)} /></label>}
+          {draft.status === "stamped" && <><label>{zh ? "LHDN 实付税额 RM" : "Official duty paid (RM)"}<CheckedInput check={stampMoneyCheck(draft.officialDuty, true)} type="number" min="0" max="1000000000000" step="0.01" value={draft.officialDuty ?? ""} onChange={(e) => moneyInput("officialDuty", e.target.value)} /></label><label>{zh ? "缴款日期" : "Duty payment date"}<CheckedDateInput check={stampDateCheck(draft.paidAt, draft.executedAt, true)} value={draft.paidAt || ""} onValueChange={(value) => update("paidAt", value || undefined)} /></label><label>{zh ? "盖章证书／参考编号" : "Stamp certificate / reference"}<CheckedInput check={draft.certificateReference?.trim() ? notVerifiedByHasIl : entryCheck("error", "Enter the certificate reference", "请填写证书编号")} maxLength={160} value={draft.certificateReference || ""} onChange={(e) => update("certificateReference", e.target.value)} /></label></>}
+          <label>{zh ? "文件 PDF（留在此浏览器）" : "Instrument PDF (stored in this browser)"}<CheckedInput check={stampFileCheck(file)} type="file" accept=".pdf,application/pdf" onChange={(e) => setFile(e.target.files?.[0] || null)} />{draft.hasEvidence && !file && <small>{draft.fileName || "PDF saved"}</small>}</label>
+          <label className="stamp-wide">{zh ? "审核备注／豁免依据" : "Review notes / exemption reference"}<textarea rows={3} maxLength={1000} value={draft.notes || ""} onChange={(e) => update("notes", e.target.value)} data-entry-state={draft.notes?.trim() ? "review" : "idle"} placeholder={zh ? "注明条款、估值资料或须交税务代理审核的问题" : "Document clauses, valuation support or questions for your tax agent"} /></label>
         </div>
         <div className="stamp-form-actions"><button className="dark-button" type="submit" disabled={busy}><Save /> {busy ? zh ? "保存中…" : "Saving…" : zh ? "保存记录" : "Save record"}</button><span>{zh ? "AMS 不会代你提交 MyTax，也不会自动入账或作为所得税扣除。" : "AMS does not file MyTax, post journals or claim an income-tax deduction automatically."}</span></div>
       </form>

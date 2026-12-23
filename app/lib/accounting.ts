@@ -50,12 +50,20 @@ export const chartOfAccounts: Account[] = [
   { code: "1010", name: "Maybank Current Account", type: "asset", section: "Current assets", cashFlow: "cash", taxTreatment: "balance-sheet" },
   { code: "1100", name: "Trade Receivables", type: "asset", section: "Current assets", cashFlow: "operating", taxTreatment: "balance-sheet" },
   { code: "1200", name: "Prepayments", type: "asset", section: "Current assets", cashFlow: "operating", taxTreatment: "balance-sheet" },
+  { code: "1250", name: "Inventory", type: "asset", section: "Current assets", cashFlow: "operating", taxTreatment: "balance-sheet" },
   { code: "1350", name: "Director Current Account", type: "asset", section: "Current assets", cashFlow: "operating", taxTreatment: "review" },
   { code: "1500", name: "Computer Equipment at Cost", type: "asset", section: "Non-current assets", cashFlow: "investing", taxTreatment: "capital" },
+  { code: "1510", name: "Furniture and Other Equipment at Cost", type: "asset", section: "Non-current assets", cashFlow: "investing", taxTreatment: "capital" },
   { code: "1590", name: "Accumulated Depreciation", type: "asset", section: "Non-current assets", cashFlow: "noncash", taxTreatment: "capital" },
   { code: "2000", name: "Trade Payables", type: "liability", section: "Current liabilities", cashFlow: "operating", taxTreatment: "balance-sheet" },
   { code: "2100", name: "Accrued Expenses", type: "liability", section: "Current liabilities", cashFlow: "operating", taxTreatment: "balance-sheet" },
+  { code: "2110", name: "Salaries Payable", type: "liability", section: "Current liabilities", cashFlow: "operating", taxTreatment: "balance-sheet" },
+  { code: "2120", name: "EPF Payable", type: "liability", section: "Current liabilities", cashFlow: "operating", taxTreatment: "balance-sheet" },
+  { code: "2130", name: "SOCSO and EIS Payable", type: "liability", section: "Current liabilities", cashFlow: "operating", taxTreatment: "balance-sheet" },
+  { code: "2140", name: "PCB Payable", type: "liability", section: "Current liabilities", cashFlow: "operating", taxTreatment: "balance-sheet" },
   { code: "2200", name: "Income Tax Payable", type: "liability", section: "Current liabilities", cashFlow: "operating", taxTreatment: "balance-sheet" },
+  { code: "2210", name: "Service Tax Payable (if registered)", type: "liability", section: "Current liabilities", cashFlow: "operating", taxTreatment: "balance-sheet" },
+  { code: "2300", name: "Customer Deposits and Deferred Revenue", type: "liability", section: "Current liabilities", cashFlow: "operating", taxTreatment: "balance-sheet" },
   { code: "2500", name: "Bank Loan", type: "liability", section: "Non-current liabilities", cashFlow: "financing", taxTreatment: "balance-sheet" },
   { code: "2600", name: "Amount Due to Director", type: "liability", section: "Current liabilities", cashFlow: "financing", taxTreatment: "review" },
   { code: "3000", name: "Share Capital", type: "equity", section: "Equity", cashFlow: "financing", taxTreatment: "balance-sheet" },
@@ -82,7 +90,7 @@ export const chartOfAccounts: Account[] = [
 ];
 
 export const soleProprietorChartOfAccounts: Account[] = chartOfAccounts
-  .filter((account) => !["2200", "2600", "6400"].includes(account.code))
+  .filter((account) => !["2110", "2120", "2130", "2140", "2200", "2210", "2300", "2600", "6400"].includes(account.code))
   .map((account) => {
     if (account.code === "1010") return { ...account, name: "Business Bank Account" };
     if (account.code === "1350") return { ...account, name: "Owner Current Account" };
@@ -117,8 +125,56 @@ export const seedJournalEntries: JournalEntry[] = [
 // for Sim Lip Geap's real income or expense. Uploaded receipts create drafts.
 export const seedSoleProprietorJournalEntries: JournalEntry[] = [];
 
+export const legacyCompanyDemoReceipts = [
+  { id: "1", entity: "company", merchant: "PETRONAS Station", date: "28 Jul 2026", amount: 120.5, category: "Petrol", taxUse: "Business", businessUse: 80, businessPurpose: "Client visit — Petaling Jaya", myInvoisUuid: "EI-98F2-71A0", confidence: 98 },
+  { id: "2", entity: "company", merchant: "Touch 'n Go eWallet", date: "27 Jul 2026", amount: 36.8, category: "Toll Fee", taxUse: "Business", businessUse: 100, businessPurpose: "Delivery and client travel", confidence: 96 },
+  { id: "3", entity: "company", merchant: "Maxis Berhad", date: "25 Jul 2026", amount: 128, category: "Mobile", taxUse: "Business", businessUse: 70, businessPurpose: "Shared business mobile plan", myInvoisUuid: "EI-44B1-901D", confidence: 99 },
+  { id: "4", entity: "company", merchant: "POPULAR Bookstore", date: "23 Jul 2026", amount: 54.9, category: "Stationery", taxUse: "Business", businessUse: 100, businessPurpose: "Office supplies", confidence: 94 },
+  { id: "5", entity: "company", merchant: "Google Workspace", date: "20 Jul 2026", amount: 72, category: "Software & Subscriptions", taxUse: "Business", businessUse: 100, businessPurpose: "Business email and cloud storage", confidence: 99 },
+  { id: "6", entity: "company", merchant: "Meta Platforms", date: "16 Jul 2026", amount: 350, category: "Advertising & Marketing", taxUse: "Business", businessUse: 100, businessPurpose: "July course promotion", confidence: 97 },
+] as const;
+
+function sameFixtureLines(entry: JournalEntry, original: JournalEntry) {
+  return entry.lines.length === original.lines.length && entry.lines.every((item, index) => {
+    const expected = original.lines[index];
+    return item.accountCode === expected.accountCode && item.debit === expected.debit && item.credit === expected.credit && !item.memo;
+  });
+}
+
+/** Exclude only unchanged legacy fixtures and reversals of those exact fixtures.
+ * Keep them in legacy storage; do not infer demo status from an ID prefix alone.
+ */
+export function formalCompanyJournals(entries: JournalEntry[]) {
+  const fixtures = new Map(seedJournalEntries.map((entry) => [entry.id, entry]));
+  const oldReceiptDrafts = new Map(legacyCompanyDemoReceipts.map((receipt) => {
+    const journal = createReceiptJournal(receipt);
+    return [journal.id, journal];
+  }));
+  const legacyIds = new Set(entries.filter((entry) => {
+    const draft = oldReceiptDrafts.get(entry.id);
+    if (draft && entry.source === "receipt" && entry.sourceReceiptId === draft.sourceReceiptId &&
+      entry.reference === draft.reference && entry.description === draft.description &&
+      (entry.date === draft.date || entry.date === "2026-08-03") && sameFixtureLines(entry, draft)) return true;
+    const source = fixtures.get(entry.id);
+    return source && entry.reference === source.reference && entry.date === source.date &&
+      entry.source === source.source && entry.status === source.status && entry.description === source.description &&
+      entry.createdAt === source.createdAt && !entry.sourceReceiptId && !entry.reversedEntryId && sameFixtureLines(entry, source);
+  }).map((entry) => entry.id));
+  return entries.filter((entry) => !legacyIds.has(entry.id) &&
+    !(entry.source === "reversal" && entry.reversedEntryId && legacyIds.has(entry.reversedEntryId)));
+}
+
 export const accountByCode = Object.fromEntries(chartOfAccounts.map((account) => [account.code, account])) as Record<string, Account>;
 export const soleProprietorAccountByCode = Object.fromEntries(soleProprietorChartOfAccounts.map((account) => [account.code, account])) as Record<string, Account>;
+
+export const COMPANY_OPENING_DATE = "2025-12-31";
+
+export function validCompanyOpeningJournal(entry: Pick<JournalEntry, "date" | "lines">) {
+  return entry.date === COMPANY_OPENING_DATE && validateJournal(entry) && entry.lines.every((item) => {
+    const type = accountByCode[item.accountCode]?.type;
+    return type === "asset" || type === "liability" || type === "equity";
+  });
+}
 
 function accountMap(accounts: Account[]) {
   return Object.fromEntries(accounts.map((account) => [account.code, account])) as Record<string, Account>;
@@ -200,6 +256,15 @@ export function sanitizeJournalEntries(value: unknown, accounts: Account[] = cha
     result.push(entry);
   }
   return result;
+}
+
+export function readJournalRegister(stored: string | null, accounts: Account[] = chartOfAccounts): JournalEntry[] {
+  if (stored === null) return [];
+  const parsed: unknown = JSON.parse(stored);
+  if (!Array.isArray(parsed)) throw new Error("Invalid journal register");
+  const entries = sanitizeJournalEntries(parsed, accounts);
+  if (entries.length !== parsed.length) throw new Error("Invalid journal entries");
+  return entries;
 }
 
 export function postedEntries(entries: JournalEntry[]) {
@@ -296,8 +361,8 @@ const receiptExpenseAccount: Record<string, string> = {
 function accountingDate(value?: string) {
   if (value && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
   if (value) {
-    const match = value.match(/^(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})$/);
-    const months: Record<string, string> = { Jan: "01", Feb: "02", Mar: "03", Apr: "04", May: "05", Jun: "06", Jul: "07", Aug: "08", Sep: "09", Oct: "10", Nov: "11", Dec: "12" };
+    const match = value.match(/^(\d{1,2})\s+([A-Za-z]{3}|Sept)\s+(\d{4})$/);
+    const months: Record<string, string> = { Jan: "01", Feb: "02", Mar: "03", Apr: "04", May: "05", Jun: "06", Jul: "07", Aug: "08", Sep: "09", Sept: "09", Oct: "10", Nov: "11", Dec: "12" };
     if (match && months[match[2]]) return `${match[3]}-${months[match[2]]}-${match[1].padStart(2, "0")}`;
   }
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kuala_Lumpur", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
@@ -325,7 +390,7 @@ export function createReceiptJournal(receipt: AccountingReceipt, options: { priv
   };
 }
 
-export function taxComputation(entries: JournalEntry[], accounts: Account[] = chartOfAccounts) {
+export function taxComputation(entries: JournalEntry[], accounts: Account[] = chartOfAccounts, { illustrativeAllowance = true }: { illustrativeAllowance?: boolean } = {}) {
   const accountsByCode = accounts === chartOfAccounts ? accountByCode : accountMap(accounts);
   const pnl = profitAndLoss(entries, accounts);
   const addbacks = accounts.filter((account) => account.type === "expense" && account.taxTreatment === "addback" && account.code !== "6400").map((account) => ({ account, amount: Math.max(0, normalAccountBalance(account, entries)) })).filter((row) => row.amount > 0);
@@ -333,16 +398,29 @@ export function taxComputation(entries: JournalEntry[], accounts: Account[] = ch
   const totalAddbacks = roundMoney(addbacks.reduce((sum, row) => sum + row.amount, 0));
   const totalReview = roundMoney(reviewItems.reduce((sum, row) => sum + row.amount, 0));
   const fixedAssetCost = accountsByCode["1500"] ? Math.max(0, normalAccountBalance(accountsByCode["1500"], entries)) : 0;
-  const provisionalCapitalAllowance = roundMoney(fixedAssetCost * 0.2);
+  const provisionalCapitalAllowance = illustrativeAllowance ? roundMoney(fixedAssetCost * 0.2) : 0;
   const adjustedIncome = roundMoney(pnl.profitBeforeTax + totalAddbacks);
   const statutoryIncome = roundMoney(Math.max(0, adjustedIncome - provisionalCapitalAllowance));
   return { ...pnl, addbacks, reviewItems, totalAddbacks, totalReview, fixedAssetCost, provisionalCapitalAllowance, adjustedIncome, statutoryIncome };
 }
 
-export function reverseJournal(entry: JournalEntry): JournalEntry {
+export function companyTaxWorkingPaper(entries: JournalEntry[]) {
+  const report = taxComputation(entries, chartOfAccounts, { illustrativeAllowance: false });
+  return {
+    profitBeforeTax: report.profitBeforeTax,
+    addbacks: report.addbacks,
+    reviewItems: report.reviewItems,
+    incomeBeforeUnconfirmedAdjustments: report.adjustedIncome,
+    capitalAllowance: null,
+    statutoryIncome: null,
+    status: "Review required: verify restricted costs and Schedule 3 before using these figures.",
+  };
+}
+
+export function reverseJournal(entry: JournalEntry, date = accountingDate()): JournalEntry {
   return {
     id: `reverse-${entry.id}-${Date.now()}`,
-    date: accountingDate(),
+    date,
     reference: `REV-${entry.reference}`,
     description: `Reversal — ${entry.description}`,
     source: "reversal",

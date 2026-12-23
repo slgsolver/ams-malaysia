@@ -100,7 +100,8 @@ export function calculateCompanyDeadlines(accountingClose: string) {
   const formCDue = addCalendarMonths(accountingClose, 7);
   const mitrsDue = new Date(formCDue);
   mitrsDue.setUTCDate(mitrsDue.getUTCDate() + 30);
-  return { formCDue: toIso(formCDue), mitrsDue: toIso(mitrsDue) };
+  const dates = { formCDue: toIso(formCDue), mitrsDue: toIso(mitrsDue) };
+  return validIsoDate(dates.formCDue) && validIsoDate(dates.mitrsDue) ? dates : null;
 }
 
 export function retentionUntil(filingYear: number) {

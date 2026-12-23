@@ -8,6 +8,12 @@ AMS Malaysia is a bilingual receipt, accounting and Malaysian tax-preparation wo
 
 ## Company accounting
 
+Open **Company books** for the bilingual bookkeeping checklist, reporting shortcuts and a separate, read-only example company. Formal accounts start empty; known journals from the old built-in example (and reversals of those fixtures) remain in legacy browser storage but are excluded from formal reports and exports. The example is never posted to a business account.
+
+Use **Edit company name** on the company overview to change the label in this browser. Renaming does not change the company account key or the receipts, journals and Form C checklist already stored under it.
+
+For the configured 2026 ledger, enter confirmed 31 December 2025 carry-forward balances under **General Ledger → Opening balances**. The draft accepts balance sheet accounts only; brought-forward cash is not a 2026 operating cash receipt.
+
 The Sdn. Bhd. workspace contains a Malaysian service-company Chart of Accounts, balanced journals, period locking, reversals, Trial Balance, Profit & Loss, Balance Sheet, indirect-method Cash Flow, tax adjustments, capital-allowance working papers, CP204 reminders and a MITRS checklist.
 
 Uploaded company receipts create draft journals. They do not affect the financial statements until a user confirms and posts the balanced entry. Posted journals are corrected through a reversal so the audit trail remains visible.

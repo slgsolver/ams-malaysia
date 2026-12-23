@@ -15,6 +15,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { CheckedDateInput, CheckedInput, EntryFeedback, EntryLegend } from "./entry-feedback";
+import { dateEntryCheck, entryCheck, moneyEntryCheck } from "../lib/entry-validation";
 import {
   assessMyInvois,
   calculateCompanyDeadlines,
@@ -31,6 +33,7 @@ type Language = "en" | "zh";
 
 type Props = {
   entity: LhdnEntity;
+  companyName: string;
   language: Language;
   filingPercent: number;
   receiptCount: number;
@@ -44,12 +47,10 @@ const entityNames = {
   en: {
     personal: "Sim Lip Geap · Personal",
     business: "Sim Lip Geap · Sole proprietor",
-    company: "Solver Academy Sdn. Bhd.",
   },
   zh: {
     personal: "Sim Lip Geap · 个人",
     business: "Sim Lip Geap · 独资生意",
-    company: "Solver Academy 私人有限公司",
   },
 } as const;
 
@@ -89,12 +90,13 @@ function displayDate(value: string, language: Language) {
   }).format(date);
 }
 
-export default function LhdnComplianceCentre({ entity, language, filingPercent, receiptCount, evidenceCount, reviewCount }: Props) {
+export default function LhdnComplianceCentre({ entity, companyName, language, filingPercent, receiptCount, evidenceCount, reviewCount }: Props) {
   const zh = language === "zh";
   const [turnoverInput, setTurnoverInput] = useState("");
   const [hasRelatedEntity, setHasRelatedEntity] = useState(false);
   const [accountingClose, setAccountingClose] = useState("");
-  const turnover = turnoverInput.trim() === "" ? null : Number(turnoverInput);
+  const turnoverCheck = moneyEntryCheck(turnoverInput, { max: Number.MAX_SAFE_INTEGER / 100 });
+  const turnover = turnoverCheck.state === "pass" ? Number(turnoverInput) : null;
   const assessmentCode = assessMyInvois(turnover, hasRelatedEntity);
   const assessment = assessmentCopy[language][assessmentCode];
   const deadlines = useMemo(() => calculateCompanyDeadlines(accountingClose), [accountingClose]);
@@ -139,7 +141,7 @@ export default function LhdnComplianceCentre({ entity, language, filingPercent, 
       <div>
         <span className="pill"><ShieldCheck /> {zh ? "马来西亚税务合规" : "Malaysia tax compliance"}</span>
         <h2>{zh ? "LHDN 合规中心" : "LHDN Compliance Centre"}</h2>
-        <p>{zh ? `${entityNames.zh[entity]} · Form ${forms[entity]}。只显示这个纳税人的适用规则、准备情况和官方来源。` : `${entityNames.en[entity]} · Form ${forms[entity]}. Only this taxpayer’s applicable rules, preparation status and official sources are shown.`}</p>
+        <p>{entity === "company" ? <span className="company-name" translate="no">{companyName}</span> : entityNames[language][entity]} · Form {forms[entity]}{zh ? "。只显示这个纳税人的适用规则、准备情况和官方来源。" : ". Only this taxpayer’s applicable rules, preparation status and official sources are shown."}</p>
         <div className="compliance-hero-badges"><span><BadgeCheck /> {zh ? `规则核对至 ${LHDN_RULES_AS_OF}` : `Rules checked ${LHDN_RULES_AS_OF}`}</span><span><Landmark /> {zh ? "只采用 HASiL 官方来源" : "Official HASiL sources only"}</span></div>
       </div>
       <div className="compliance-score" aria-label={zh ? `报税资料完成 ${filingPercent}%` : `${filingPercent}% filing information ready`}>
@@ -173,16 +175,17 @@ export default function LhdnComplianceCentre({ entity, language, filingPercent, 
       })}
     </section>
 
+    <EntryLegend />
     <section className="compliance-tools-grid">
       <article className="panel compliance-tool">
         <div className="compliance-tool-head"><span className="mini-icon blue"><Building2 /></span><div><span>{zh ? "电子发票" : "E-INVOICE"}</span><h3>{zh ? "MyInvois 适用性检查" : "MyInvois applicability check"}</h3></div></div>
         <p className="compliance-tool-intro">{zh ? "这是初步筛查；关联公司、新业务和特殊情况仍须按完整指南复核。" : "This is a preliminary screen. Related companies, new businesses and special cases still need a full-guideline review."}</p>
         {entity === "personal" ? <div className="personal-einvoice-note"><ShieldCheck /><div><strong>{zh ? "Form BE 个人账户不作电子发票营业额判断" : "No e-Invoice turnover test in the Form BE personal workspace"}</strong><p>{zh ? "Form BE 适用于没有生意收入的居民个人。如果开始经营生意，请切换到 Form B 账户，再检查 MyInvois 责任。" : "Form BE is for a resident individual without business income. If a business starts, switch to the Form B workspace before assessing MyInvois duties."}</p></div></div> : <>
           <div className="compliance-form-row">
-            <label>{zh ? "全年营业额 / 收入（RM）" : "Annual turnover / revenue (RM)"}<input type="number" min="0" step="1000" inputMode="decimal" value={turnoverInput} onChange={(event) => setTurnoverInput(event.target.value)} placeholder="e.g. 1500000" /></label>
+            <label>{zh ? "全年营业额 / 收入（RM）" : "Annual turnover / revenue (RM)"}<CheckedInput check={turnoverCheck} type="number" min="0" step="0.01" inputMode="decimal" value={turnoverInput} onChange={(event) => setTurnoverInput(event.target.value)} placeholder="e.g. 1500000" /></label>
             <label className="compliance-checkbox"><input type="checkbox" checked={hasRelatedEntity} onChange={(event) => setHasRelatedEntity(event.target.checked)} /><span><b>{zh ? "有相关／关联实体" : "Has related / associated entity"}</b><small>{zh ? "例如共同控制的公司或集团" : "For example, common control or a group"}</small></span></label>
           </div>
-          <div className={`myinvois-result ${assessment.tone}`}><span>{assessment.tone === "required" ? <Check /> : <AlertCircle />}</span><div><strong>{assessment.title}</strong><p>{assessment.detail}</p></div></div>
+          <div className="myinvois-result review" data-entry-state={turnoverCheck.state === "error" ? "error" : "review"}><span><AlertCircle /></span><div><strong>{turnoverCheck.state === "error" ? zh ? "请先更正营业额" : "Correct the turnover first" : assessment.title}</strong><p>{turnoverCheck.state === "error" ? zh ? "金额无效时不会计算适用性。" : "No applicability result for an invalid amount." : assessment.detail}</p></div></div>
         </>}
         <div className="compliance-tool-source"><span>{zh ? `时间表更新：${MYINVOIS_TIMELINE_UPDATED}` : `Timeline updated ${MYINVOIS_TIMELINE_UPDATED}`}</span><div><a href={LHDN_SOURCES.eInvoiceTimeline.url} target="_blank" rel="noreferrer">{zh ? "时间表" : "Timeline"} <ArrowUpRight /></a><a href={LHDN_SOURCES.eInvoiceFaq.url} target="_blank" rel="noreferrer">FAQ <ArrowUpRight /></a></div></div>
       </article>
@@ -191,11 +194,12 @@ export default function LhdnComplianceCentre({ entity, language, filingPercent, 
         <div className="compliance-tool-head"><span className="mini-icon green"><CalendarClock /></span><div><span>{zh ? "截止日期" : "DEADLINES"}</span><h3>{entity === "company" ? (zh ? "Form C 与 MITRS 计算" : "Form C and MITRS calculator") : (zh ? "年度申报提醒" : "Annual filing reminder")}</h3></div></div>
         {entity === "company" ? <>
           <p className="compliance-tool-intro">{zh ? "输入实际会计期结束日；AMS 会按七个月及其后30天计算准备日期。" : "Enter the actual accounting close. AMS calculates seven months and the following 30-day MITRS period."}</p>
-          <label className="compliance-date-label">{zh ? "会计期结束日" : "Accounting period close"}<input type="date" value={accountingClose} onInput={(event) => setAccountingClose(event.currentTarget.value)} onChange={(event) => setAccountingClose(event.target.value)} /></label>
+          <label className="compliance-date-label">{zh ? "会计期结束日" : "Accounting period close"}<CheckedDateInput check={dateEntryCheck(accountingClose, Boolean(deadlines))} value={accountingClose} onValueChange={setAccountingClose} /></label>
           <div className="deadline-list">
             <div><span>Form C</span><strong>{deadlines ? displayDate(deadlines.formCDue, language) : (zh ? "请选择日期" : "Select a date")}</strong><small>{zh ? "会计期结束后七个月" : "Seven months after close"}</small></div>
             <div><span>MITRS</span><strong>{deadlines ? displayDate(deadlines.mitrsDue, language) : (zh ? "请选择日期" : "Select a date")}</strong><small>{zh ? "Form C 法定截止日后30天" : "30 days after statutory Form C due date"}</small></div>
           </div>
+          {deadlines && <EntryFeedback check={entryCheck("review", "Standard statutory dates; confirm extensions or exceptions separately", "按法定期限推算；如有宽限或特殊情况，请另行核实")} />}
           <p className="mitrs-note"><FileCheck2 /> {zh ? "资料包：财务报表、所得税计算、资本津贴表（如适用）、税务优惠计算（如适用）。" : "Pack: financial statements, income-tax computation, capital-allowance schedule (if applicable), and incentive computation (if applicable)."}</p>
         </> : <>
           <p className="compliance-tool-intro">{zh ? "Form B 和 Form BE 的实际电子报税日期须跟随每年 HASiL Filing Programme。AMS 不会把旧年度日期当成 YA 2026 截止日。" : "Actual Form B and Form BE e-filing dates follow each year’s HASiL Filing Programme. AMS will not reuse an older year’s date as the YA 2026 deadline."}</p>

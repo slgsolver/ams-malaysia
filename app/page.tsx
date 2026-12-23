@@ -50,10 +50,16 @@ import {
 } from "lucide-react";
 import { CSSProperties, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CompanyAccounting, { CompanyAccountingView } from "./components/company-accounting";
+import CompanyBooksWorkspace from "./components/company-books-workspace";
+import { CheckedDateInput, CheckedInput, CheckedSelect, EntryFeedback, EntryLanguage, EntryLegend } from "./components/entry-feedback";
 import LhdnComplianceCentre from "./components/lhdn-compliance-centre";
 import StampDutyWorkspace from "./components/stamp-duty-workspace";
-import { balanceSheet, cashFlowStatement, chartOfAccounts, profitAndLoss, sanitizeJournalEntries, seedJournalEntries, seedSoleProprietorJournalEntries, soleProprietorChartOfAccounts, taxComputation } from "./lib/accounting";
+import { balanceSheet, cashFlowStatement, chartOfAccounts, companyTaxWorkingPaper, formalCompanyJournals, legacyCompanyDemoReceipts, profitAndLoss, readJournalRegister, soleProprietorChartOfAccounts, taxComputation } from "./lib/accounting";
 import type { AccountingReceipt, JournalEntry } from "./lib/accounting";
+import { COMPANY_NAME_MAX_LENGTH, COMPANY_NAME_STORAGE_KEY, DEFAULT_COMPANY_NAME, companyExportName, normalizeCompanyName } from "./lib/company-profile";
+import { COMPANY_BOOKS_KEY, validCompanyBookChecks } from "./lib/company-books";
+import { checkBeforePosting, dateEntryCheck, entryCheck, formatPassed, manualConfirmation, manualReview, moneyEntryCheck, notEntered, notVerifiedByHasIl, textEntryCheck, verifyOriginal, type EntryCheck } from "./lib/entry-validation";
+import { LHDN_SOURCES } from "./lib/lhdn-compliance";
 import { translateToChinese } from "./i18n";
 import { insuranceEntertainmentTreatment, isSoleProprietorEntertainment, normalizeInsuranceEntertainmentPurpose } from "./lib/insurance-entertainment";
 import type { InsuranceEntertainmentPurpose } from "./lib/insurance-entertainment";
@@ -194,7 +200,7 @@ function moneyValue(value: unknown) {
 function displayDate(value: unknown) {
   const text = shortText(value, 40);
   if (!text) return new Intl.DateTimeFormat("en-MY", { day: "2-digit", month: "short", year: "numeric" }).format(new Date());
-  if (/^\d{1,2}\s+[A-Za-z]{3}\s+\d{4}$/.test(text)) return text;
+  if (/^\d{1,2}\s+(?:[A-Za-z]{3}|Sept)\s+\d{4}$/.test(text)) return text;
   const parsed = new Date(text);
   return Number.isNaN(parsed.valueOf()) ? text : new Intl.DateTimeFormat("en-MY", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kuala_Lumpur" }).format(parsed);
 }
@@ -205,13 +211,42 @@ function isoDate(value: string) {
   return Number.isNaN(parsed.valueOf()) ? "" : new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "Asia/Kuala_Lumpur" }).format(parsed);
 }
 
+function receiptDateCheck(receipt: Receipt, validation = validateReceiptDraft(receipt)) {
+  if (validation.dateLooksUnusual) return verifyOriginal;
+  if (receipt.date && !validation.dateValid) return entryCheck("error", "Use a real receipt date no later than today", "请填写真实的单据日期，不可晚于今天");
+  return dateEntryCheck(receipt.date, validation.dateValid);
+}
+
+function receiptBusinessUseCheck(receipt: Receipt) {
+  return receipt.taxUse === "Business"
+    ? moneyEntryCheck(receipt.businessUse, { min: 0.01, max: 100, required: true })
+    : manualReview;
+}
+
+function receiptPurposeCheck(receipt: Receipt) {
+  return !receipt.businessPurpose?.trim() && receipt.taxUse === "Business" ? checkBeforePosting
+    : textEntryCheck(receipt.businessPurpose || "", { max: 500 });
+}
+
+function ReceiptTaxRuleNote() {
+  return <div className="pdf-review-note"><AlertCircle /><div>
+    <p>Check that business expenses were incurred to earn business income. A complete receipt is not automatic tax deductibility.</p>
+    <a href="https://www.hasil.gov.my/syarikat/soalan-lazim-syarikat/" target="_blank" rel="noreferrer">HASiL · Section 33(1) <ArrowUpRight /></a>
+  </div></div>;
+}
+
+function draftReceiptReadyToSave(receipt: Receipt, validation = validateReceiptDraft(receipt)) {
+  return !validation.blocking && (!receipt.date || validation.dateValid) && receiptBusinessUseCheck(receipt).state !== "error";
+}
+
+function receiptForSaving(receipt: Receipt, validation = validateReceiptDraft(receipt)): Receipt {
+  const companyNeedsPurpose = receipt.entity === "company" && receipt.taxUse === "Business" && !receipt.businessPurpose?.trim();
+  if (validation.dateNeedsReview || companyNeedsPurpose) return { ...receipt, taxUse: "Review", businessUse: 0 };
+  return receipt.taxUse === "Business" ? receipt : { ...receipt, businessUse: 0 };
+}
+
 const legacyDemoReceipts: Receipt[] = [
-  { id: "1", entity: "company", merchant: "PETRONAS Station", date: "28 Jul 2026", amount: 120.5, category: "Petrol", taxUse: "Business", businessUse: 80, businessPurpose: "Client visit — Petaling Jaya", myInvoisUuid: "EI-98F2-71A0", confidence: 98 },
-  { id: "2", entity: "company", merchant: "Touch 'n Go eWallet", date: "27 Jul 2026", amount: 36.8, category: "Toll Fee", taxUse: "Business", businessUse: 100, businessPurpose: "Delivery and client travel", confidence: 96 },
-  { id: "3", entity: "company", merchant: "Maxis Berhad", date: "25 Jul 2026", amount: 128, category: "Mobile", taxUse: "Business", businessUse: 70, businessPurpose: "Shared business mobile plan", myInvoisUuid: "EI-44B1-901D", confidence: 99 },
-  { id: "4", entity: "company", merchant: "POPULAR Bookstore", date: "23 Jul 2026", amount: 54.9, category: "Stationery", taxUse: "Business", businessUse: 100, businessPurpose: "Office supplies", confidence: 94 },
-  { id: "5", entity: "company", merchant: "Google Workspace", date: "20 Jul 2026", amount: 72, category: "Software & Subscriptions", taxUse: "Business", businessUse: 100, businessPurpose: "Business email and cloud storage", confidence: 99 },
-  { id: "6", entity: "company", merchant: "Meta Platforms", date: "16 Jul 2026", amount: 350, category: "Advertising & Marketing", taxUse: "Business", businessUse: 100, businessPurpose: "July course promotion", confidence: 97 },
+  ...legacyCompanyDemoReceipts,
   { id: "p1", entity: "personal", merchant: "KPJ Specialist Centre", date: "18 Jul 2026", amount: 180, category: "Medical", taxUse: "Relief", businessUse: 0, businessPurpose: "Medical receipt", confidence: 97 },
   { id: "p2", entity: "personal", merchant: "POPULAR Bookstore", date: "12 Jul 2026", amount: 128, category: "Lifestyle", taxUse: "Relief", businessUse: 0, businessPurpose: "Books for personal reading", confidence: 93 },
   { id: "p3", entity: "personal", merchant: "Prudential Assurance", date: "05 Jul 2026", amount: 260, category: "Insurance", taxUse: "Relief", businessUse: 0, businessPurpose: "Life insurance premium", confidence: 99 },
@@ -225,19 +260,14 @@ function removeLegacyDemoReceipts(receipts: Receipt[]) {
   return receipts.filter((receipt) => !legacyDemoReceiptSignatures.has(`${receipt.id}|${receipt.entity}|${receipt.merchant}|${receipt.date}|${receipt.amount}`));
 }
 
-const bankTransactions = [
-  { date: "28 Jul", description: "PETRONAS TAMAN SEA", amount: 120.5, matched: "PETRONAS Station", status: "Matched" },
-  { date: "27 Jul", description: "TNG EWALLET RELOAD", amount: 36.8, matched: "Touch 'n Go eWallet", status: "Matched" },
-  { date: "25 Jul", description: "MAXIS AUTOPAY", amount: 128, matched: "Maxis Berhad", status: "Matched" },
-  { date: "21 Jul", description: "DUITNOW QR SUPPLIER", amount: 86.4, matched: "", status: "Missing receipt" },
-];
+type BankRow = { date: string; description: string; amount: number; matched: string; status: string };
 
 type FilingItem = { id: string; label: string; detail: string; required?: boolean };
 type FilingSection = { id: string; title: string; note: string; items: FilingItem[] };
 
 function filingSections(entity: Entity): FilingSection[] {
   if (entity === "company") return [
-    { id: "company-profile", title: "A · Company particulars", note: "Solver Academy Sdn. Bhd. · Borang C", items: [
+    { id: "company-profile", title: "A · Company particulars", note: "Registered company · Borang C", items: [
       { id: "tin", label: "Company Tax Identification Number (TIN)", detail: "Company TIN registered with HASiL", required: true },
       { id: "ssm", label: "SSM registration number and company name", detail: "Legal name and BRN must match the company profile", required: true },
       { id: "business-code", label: "Business code and principal activity", detail: "Education and training activity code used in Form C", required: true },
@@ -369,6 +399,10 @@ const monetaryFilingKeys = new Set([
 
 type AutoFilingAmount = { amount: number; receiptCount: number; source: string };
 
+function filingAmountCheck(key: string, value: unknown) {
+  return moneyEntryCheck(value, { min: key === "tax-computation:profit-before-tax" ? -999_999_999.99 : 0 });
+}
+
 function autoFilingAmount(key: string, receipts: Receipt[]): AutoFilingAmount | null {
   const personalReliefs = receipts.filter((receipt) => receipt.entity === "personal" && receipt.taxUse === "Relief");
   const categoryTotal = (category: Category) => {
@@ -438,8 +472,11 @@ export default function Home() {
   const [receipts, setReceipts] = useState<Receipt[]>([]);
   const [receiptsReady, setReceiptsReady] = useState(false);
   const [entity, setEntity] = useState<Entity>("company");
-  const [tab, setTab] = useState<"overview" | "receipts" | "bank" | "myinvois" | "ledger" | "pl" | "balance" | "cashflow" | "compliance" | "filing" | "tax" | "stamp" | "audit">("overview");
+  const [tab, setTab] = useState<"overview" | "company-books" | "receipts" | "bank" | "myinvois" | "ledger" | "pl" | "balance" | "cashflow" | "compliance" | "filing" | "tax" | "stamp" | "audit">("overview");
   const [activeForm, setActiveForm] = useState<"B" | "C" | "BE">("C");
+  const [companyName, setCompanyName] = useState(DEFAULT_COMPANY_NAME);
+  const [companyEditorOpen, setCompanyEditorOpen] = useState(false);
+  const companyNameButton = useRef<HTMLButtonElement>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -450,7 +487,9 @@ export default function Home() {
   const [selectedCategory, setSelectedCategory] = useState<Category | null>(null);
   const [toast, setToast] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
-  const [bankRowsByEntity, setBankRowsByEntity] = useState<Record<"business" | "company", typeof bankTransactions>>({ business: [], company: bankTransactions });
+  const [bankRowsByEntity, setBankRowsByEntity] = useState<Record<"business" | "company", BankRow[]>>({ business: [], company: [] });
+  const [bankImportCheck, setBankImportCheck] = useState<EntryCheck>(notEntered);
+  const [invoiceImportCheck, setInvoiceImportCheck] = useState<EntryCheck>(notEntered);
   const [filingChecks, setFilingChecks] = useState<Record<string, boolean>>(defaultFilingChecks("company"));
   const [filingAmounts, setFilingAmounts] = useState<Record<string, number>>({});
   const [manualAmountKeys, setManualAmountKeys] = useState<string[]>([]);
@@ -498,10 +537,20 @@ export default function Home() {
   const isPersonal = entity === "personal";
   const isCompany = entity === "company";
   const currentForm = isPersonal ? "BE" : isCompany ? "C" : "B";
-  const currentName = isCompany ? "Solver Academy" : "Sim Lip Geap";
+  const currentName = isCompany ? companyName : "Sim Lip Geap";
   const currentAccountLabel = isPersonal ? "Personal" : isCompany ? "Sdn. Bhd." : "Sole proprietor";
   const bankRows = isPersonal ? [] : bankRowsByEntity[entity];
   const stampToast = useCallback((message: string) => { setToast(message); setTimeout(() => setToast(""), 4000); }, []);
+
+  useEffect(() => {
+    try {
+      const savedName = normalizeCompanyName(window.localStorage.getItem(COMPANY_NAME_STORAGE_KEY));
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- hydrate the browser-local company profile after mount
+      if (savedName) setCompanyName(savedName);
+    } catch {
+      // The default still works when storage is unavailable.
+    }
+  }, []);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- hydrate the saved display language after mount
@@ -551,6 +600,7 @@ export default function Home() {
     const originalAttributes = new Map<Element, Map<string, string>>();
 
     const translateTextNode = (node: Text) => {
+      if (node.parentElement?.closest('[translate="no"]')) return;
       const current = node.nodeValue || "";
       const prior = originals.get(node);
       if (prior && current !== prior && current !== translateToChinese(prior)) originals.set(node, current);
@@ -573,7 +623,9 @@ export default function Home() {
     const translateTree = (node: Node) => {
       if (node.nodeType === Node.TEXT_NODE) translateTextNode(node as Text);
       if (node.nodeType === Node.ELEMENT_NODE) {
-        translateElement(node as Element);
+        const element = node as Element;
+        if (element.closest('[translate="no"]')) return;
+        translateElement(element);
         node.childNodes.forEach(translateTree);
       }
     };
@@ -603,8 +655,10 @@ export default function Home() {
       if (!saved) return;
       const profile = JSON.parse(saved);
       const checks = profile?.checklist && typeof profile.checklist === "object" && !Array.isArray(profile.checklist) ? Object.fromEntries(Object.entries(profile.checklist).filter(([key, value]) => key.length <= 160 && typeof value === "boolean")) as Record<string, boolean> : {};
-      const amounts = profile?.amounts && typeof profile.amounts === "object" && !Array.isArray(profile.amounts) ? Object.fromEntries(Object.entries(profile.amounts).filter(([key, value]) => key.length <= 160 && typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 999_999_999.99)) as Record<string, number> : {};
+      // Keep older values that now fail validation visible so users can correct them.
+      const amounts = profile?.amounts && typeof profile.amounts === "object" && !Array.isArray(profile.amounts) ? Object.fromEntries(Object.entries(profile.amounts).filter(([key, value]) => monetaryFilingKeys.has(key) && typeof value === "number" && Number.isFinite(value))) as Record<string, number> : {};
       const manualKeys = Array.isArray(profile?.manualAmountKeys) ? profile.manualAmountKeys.filter((key: unknown): key is string => typeof key === "string" && key in amounts) : [];
+      for (const key of manualKeys) if (filingAmountCheck(key, amounts[key]).state === "error") checks[key] = false;
       setFilingChecks({ ...defaults, ...checks });
       setFilingAmounts(amounts);
       setManualAmountKeys(manualKeys);
@@ -614,6 +668,10 @@ export default function Home() {
   }, [entity]);
 
   function saveFilingChecklist() {
+    if (document.querySelector('.filing-amount input[aria-invalid="true"]') || manualAmountKeys.some((key) => filingAmountCheck(key, filingAmounts[key]).state !== "pass")) {
+      setToast("Correct the highlighted amounts before saving.");
+      return;
+    }
     setSavingChecklist(true);
     try {
       window.localStorage.setItem(`ams-filing-${entity}`, JSON.stringify({ checklist: filingChecks, amounts: filingAmounts, manualAmountKeys }));
@@ -633,8 +691,28 @@ export default function Home() {
     setQuery("");
     setSelectedCategory(null);
     setMenuOpen(false);
-    setToast(next === "personal" ? "Switched to Sim Lip Geap · Personal" : next === "business" ? "Switched to Sim Lip Geap · Sole proprietor · Form B" : "Switched to Solver Academy Sdn. Bhd. · Form C");
+    setBankImportCheck(notEntered);
+    setInvoiceImportCheck(notEntered);
+    setToast(next === "personal" ? "Switched to Sim Lip Geap · Personal" : next === "business" ? "Switched to Sim Lip Geap · Sole proprietor · Form B" : "Switched to the company account · Form C");
     setTimeout(() => setToast(""), 2500);
+  }
+
+  function closeCompanyEditor() {
+    setCompanyEditorOpen(false);
+    companyNameButton.current?.focus();
+  }
+
+  function saveCompanyName(name: string) {
+    try {
+      // Presentation only: the account key, receipt IDs and journals stay unchanged.
+      window.localStorage.setItem(COMPANY_NAME_STORAGE_KEY, name);
+    } catch {
+      return false;
+    }
+    setCompanyName(name);
+    closeCompanyEditor();
+    setToast("Company name saved on this browser.");
+    return true;
   }
 
   function openCategory(category: Category) {
@@ -762,18 +840,18 @@ export default function Home() {
   async function savePdfDrafts() {
     if (!pdfDrafts.length) return;
     const validations = pdfDrafts.map((item) => validateReceiptDraft(item.receipt));
-    const firstBlockingIndex = validations.findIndex((validation) => validation.blocking);
+    const firstBlockingIndex = pdfDrafts.findIndex(({ receipt }, index) =>
+      !draftReceiptReadyToSave(receipt, validations[index]) ||
+      document.getElementById(`pdf-receipt-${index + 1}`)?.querySelector('[aria-invalid="true"]'));
     if (firstBlockingIndex >= 0) {
-      const fields = validations[firstBlockingIndex].blockingFields.join(" and ");
-      setToast(language === "zh" ? `第 ${firstBlockingIndex + 1} 张单据缺少有效的商家或金额。` : `Receipt ${firstBlockingIndex + 1} needs a valid ${fields} before saving.`);
+      setToast(language === "zh" ? `请更正第 ${firstBlockingIndex + 1} 张单据的红色栏位，再保存。` : `Correct the red fields on receipt ${firstBlockingIndex + 1} before saving.`);
       window.setTimeout(() => document.getElementById(`pdf-receipt-${firstBlockingIndex + 1}`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
       return;
     }
     const normalized = pdfDrafts.map((item, index) => {
-      const validation = validations[index];
-      const receipt = validation.dateNeedsReview ? { ...item.receipt, date: validation.dateValid ? item.receipt.date : "", taxUse: "Review" as const } : item.receipt;
-      const normalizedReceipt = normalizeReceipt({ ...receipt, hasEvidence: true }, { allowMissingDate: true });
-      return normalizedReceipt && validation.dateNeedsReview ? { ...normalizedReceipt, taxUse: "Review" as const, businessUse: 0 } : normalizedReceipt;
+      const receipt = { ...item.receipt, hasEvidence: true };
+      const normalizedReceipt = normalizeReceipt(receipt, { allowMissingDate: true });
+      return normalizedReceipt && receiptForSaving(normalizedReceipt, validations[index]);
     });
     if (normalized.some((item) => !item)) {
       setToast(language === "zh" ? "部分单据资料无效，请检查后再保存。" : "Some receipt details are invalid. Review the highlighted receipt before saving.");
@@ -818,17 +896,19 @@ export default function Home() {
   function saveReceipt(event: FormEvent) {
     event.preventDefault();
     if (!draft) return;
+    const validation = validateReceiptDraft(draft);
     const normalized = normalizeReceipt(draft);
-    if (!normalized) {
-      setToast("Enter a merchant, date and an amount greater than RM0.00.");
+    if (!normalized || !draft.date || !draftReceiptReadyToSave(draft, validation)) {
+      setToast("Correct the highlighted receipt fields before saving.");
       setTimeout(() => setToast(""), 3200);
       return;
     }
     const existing = receipts.some((item) => item.id === normalized.id);
-    setReceipts((current) => existing ? current.map((item) => item.id === normalized.id ? normalized : item) : [normalized, ...current]);
+    const saved = receiptForSaving(normalized, validation);
+    setReceipts((current) => existing ? current.map((item) => item.id === normalized.id ? saved : item) : [saved, ...current]);
     setUploadOpen(false);
     setDraft(null);
-    setToast(existing ? "Receipt updated. Any linked draft journal was refreshed." : "Receipt saved on this browser and included in your tax summary.");
+    setToast(saved.taxUse === "Review" ? "Receipt saved for review. No tax deduction was applied." : existing ? "Receipt updated. Any linked draft journal was refreshed." : "Receipt saved on this browser.");
     setTimeout(() => setToast(""), 3200);
   }
 
@@ -838,7 +918,7 @@ export default function Home() {
     const blob = new Blob([`\uFEFF${[header, ...rows].join("\n")}`], { type: "text/csv;charset=utf-8" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `AMS-2026-${isCompany ? "Solver-Academy-Sdn-Bhd-Form-C" : isPersonal ? "Sim-Lip-Geap-Form-BE" : "Sim-Lip-Geap-Form-B"}.csv`;
+    link.download = `AMS-2026-${isCompany ? `${companyExportName(companyName)}-Form-C` : isPersonal ? "Sim-Lip-Geap-Form-BE" : "Sim-Lip-Geap-Form-B"}.csv`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 0);
     setToast("Tax summary exported as CSV.");
@@ -847,26 +927,31 @@ export default function Home() {
 
   function downloadAuditPack() {
     const accountingChart = isCompany ? undefined : soleProprietorChartOfAccounts;
-    let accountingJournals: JournalEntry[] = isCompany ? seedJournalEntries : seedSoleProprietorJournalEntries;
+    let accountingJournals: JournalEntry[] = [];
+    let companyBookChecks: string[] = [];
     if (!isPersonal) {
       try {
         const stored = window.localStorage.getItem(isCompany ? "ams-company-journals-v1" : "ams-sole-proprietor-journals-v1");
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed)) accountingJournals = sanitizeJournalEntries(parsed, accountingChart || chartOfAccounts);
-        }
+        const journals = readJournalRegister(stored, accountingChart || chartOfAccounts);
+        accountingJournals = isCompany ? formalCompanyJournals(journals) : journals;
       } catch {
-        // Export the selected built-in ledger when browser storage is unavailable.
+        setToast("Audit pack was not exported because the saved ledger could not be read.");
+        return;
       }
+    }
+    if (isCompany) {
+      try { companyBookChecks = validCompanyBookChecks(JSON.parse(window.localStorage.getItem(COMPANY_BOOKS_KEY) || "[]")); }
+      catch { /* Checklist is browser-local; records remain exportable. */ }
     }
     const pack = {
       product: "AMS Malaysia",
-      entity: isCompany ? "Solver Academy Sdn. Bhd." : isPersonal ? "Sim Lip Geap · Personal" : "Sim Lip Geap · Sole proprietor",
+      entity: isCompany ? companyName : isPersonal ? "Sim Lip Geap · Personal" : "Sim Lip Geap · Sole proprietor",
       yearOfAssessment: 2026,
       form: `Form ${activeForm}`,
       generatedAt: new Date().toISOString(),
       sevenYearRetentionUntil: "31 Dec 2034 (indicative if the YA 2026 return is filed during 2027; recalculate from the end of the actual filing year)",
       summary: { grossExpenses: totals.total, potentialBusinessDeductions: totals.business, personalReliefReceipts: totals.relief },
+      ...(isCompany ? { companyBooksChecklist: { selfConfirmedItems: companyBookChecks } } : {}),
       receipts: entityReceipts,
       stampDuty: {
         sourceRuleVersion: STAMP_RULE_VERSION,
@@ -882,14 +967,14 @@ export default function Home() {
         profitAndLoss: profitAndLoss(accountingJournals, accountingChart),
         balanceSheet: balanceSheet(accountingJournals, accountingChart),
         cashFlowIndirectMethod: cashFlowStatement(accountingJournals, accountingChart),
-        taxWorkingPaper: taxComputation(accountingJournals, accountingChart),
+        taxWorkingPaper: isCompany ? companyTaxWorkingPaper(accountingJournals) : taxComputation(accountingJournals, accountingChart),
       } : undefined,
       disclaimer: "Prepared for review. Final tax treatment must be confirmed by the taxpayer or licensed tax agent.",
     };
     const blob = new Blob([JSON.stringify(pack, null, 2)], { type: "application/json" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `AMS-YA2026-Form${activeForm}-Audit-Pack.json`;
+    link.download = `AMS-YA2026-Form${activeForm}${isCompany ? `-${companyExportName(companyName)}` : ""}-Audit-Pack.json`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 0);
     setToast("Seven-year Audit Pack downloaded.");
@@ -918,12 +1003,12 @@ export default function Home() {
         files[name] = new Uint8Array(await pdf.arrayBuffer());
         stampManifest.push({ id: instrument.id, title: instrument.title, category: instrument.category, executedAt: instrument.executedAt, pdfFile: name });
       }
-      files["manifest.json"] = new TextEncoder().encode(JSON.stringify({ entity, exportedAt: new Date().toISOString(), receipts: manifest, stampInstruments: stampManifest }, null, 2));
+      files["manifest.json"] = new TextEncoder().encode(JSON.stringify({ entity, ...(isCompany ? { companyName } : {}), exportedAt: new Date().toISOString(), receipts: manifest, stampInstruments: stampManifest }, null, 2));
       const { zipSync } = await import("fflate");
       const archive = new Blob([Uint8Array.from(zipSync(files, { level: 6 }))], { type: "application/zip" });
       const link = document.createElement("a");
       link.href = URL.createObjectURL(archive);
-      link.download = `AMS-${entity}-evidence-PDFs.zip`;
+      link.download = `AMS-${isCompany ? companyExportName(companyName) : entity}-evidence-PDFs.zip`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
       setToast(`${linked.length} receipt PDFs and ${stampLinked.length} instrument PDFs exported with a manifest.`);
@@ -934,11 +1019,17 @@ export default function Home() {
 
   async function importBankStatement(file: File) {
     if (!/\.csv$/i.test(file.name) || file.size <= 0 || file.size > 5 * 1024 * 1024) {
+      setBankImportCheck(entryCheck("error", "Choose a non-empty CSV up to 5 MB", "请选择不超过 5 MB 的非空 CSV"));
       setToast("Use a non-empty CSV bank statement up to 5 MB.");
       setTimeout(() => setToast(""), 3600);
       return;
     }
-    const text = await file.text();
+    let text: string;
+    try { text = await file.text(); }
+    catch {
+      setBankImportCheck(entryCheck("error", "Could not read the CSV file", "无法读取 CSV 文件"));
+      return;
+    }
     const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/).filter((line) => line.trim()).slice(0, 10_001);
     const headers = parseCsvLine(lines[0] || "").map(normalizedHeader);
     const column = (...names: string[]) => headers.findIndex((header) => names.includes(header));
@@ -948,6 +1039,7 @@ export default function Home() {
     const debitIndex = column("debit", "withdrawal", "moneyout", "keluar");
     const creditIndex = column("credit", "deposit", "moneyin", "masuk");
     if (dateIndex < 0 || descriptionIndex < 0 || (amountIndex < 0 && debitIndex < 0 && creditIndex < 0)) {
+      setBankImportCheck(entryCheck("error", "Missing date, description or amount columns", "缺少日期、交易说明或金额栏"));
       setToast("CSV needs Date, Description and Amount columns (or Debit/Credit columns).");
       setTimeout(() => setToast(""), 3600);
       return;
@@ -965,8 +1057,10 @@ export default function Home() {
       return { date: shortText(cells[dateIndex], 40) || "—", description, amount, matched: match?.merchant || "", status: match ? "Matched" : "Missing receipt" };
     }).filter((row) => row.amount > 0);
     if (!parsed.length) {
+      setBankImportCheck(entryCheck("error", "No usable transactions found", "没有可读的交易记录"));
       setToast("No transactions found. Use CSV columns: Date, Description, Amount.");
     } else {
+      setBankImportCheck(entryCheck("review", "Imported; check suggested matches against the bank statement", "已导入；请对照银行账单核实配对"));
       if (entity !== "personal") setBankRowsByEntity((current) => ({ ...current, [entity]: parsed }));
       setToast(`${file.name} imported — ${parsed.filter((row) => row.status === "Matched").length} matches found.`);
     }
@@ -975,6 +1069,7 @@ export default function Home() {
 
   async function importMyInvois(file: File) {
     if (!/\.(csv|json)$/i.test(file.name) || file.size <= 0 || file.size > 5 * 1024 * 1024) {
+      setInvoiceImportCheck(entryCheck("error", "Choose a non-empty CSV or JSON up to 5 MB", "请选择不超过 5 MB 的非空 CSV 或 JSON"));
       setToast("Use a non-empty MyInvois CSV or JSON file up to 5 MB.");
       setTimeout(() => setToast(""), 3600);
       return;
@@ -1004,32 +1099,39 @@ export default function Home() {
         if (!uuid || !merchant || amount <= 0 || knownUuids.has(uuid.toLowerCase())) continue;
         const description = shortText(read(record, "description", "itemdescription", "classification"), 500);
         const classification = classifyReceiptText(`${merchant} ${description}`);
-        additions.push({ id: crypto.randomUUID(), entity, merchant, date: displayDate(read(record, "date", "invoicedate", "issuedate")), amount, category: classification.category, taxUse: "Review", businessUse: 0, businessPurpose: description || undefined, myInvoisUuid: uuid, confidence: classification.confidence, fileName: file.name, paymentAccountCode: "2000" });
+        const sourceDate = shortText(read(record, "date", "invoicedate", "issuedate"), 40);
+        additions.push({ id: crypto.randomUUID(), entity, merchant, date: sourceDate ? displayDate(sourceDate) : "", amount, category: classification.category, taxUse: "Review", businessUse: 0, businessPurpose: description || undefined, myInvoisUuid: uuid, confidence: classification.confidence, fileName: file.name, paymentAccountCode: "2000" });
         knownUuids.add(uuid.toLowerCase());
       }
-      if (!additions.length) setToast("No new invoice found. Check that UUID, supplier, date and total amount columns are present.");
+      if (!additions.length) {
+        setInvoiceImportCheck(entryCheck("review", "No new invoices: check required columns or duplicate UUIDs", "未加入新发票：请核对必填栏或重复 UUID"));
+        setToast("No new invoice found. Check that UUID, supplier, date and total amount columns are present.");
+      }
       else {
+        setInvoiceImportCheck(notVerifiedByHasIl);
         setReceipts((current) => [...additions, ...current]);
         setToast(`${additions.length} MyInvois reference${additions.length === 1 ? "" : "s"} imported for review.`);
       }
     } catch {
+      setInvoiceImportCheck(entryCheck("error", "Could not read the CSV or JSON file", "无法读取 CSV 或 JSON 文件"));
       setToast("MyInvois file could not be read. Check the CSV or JSON format.");
     }
     setTimeout(() => setToast(""), 4000);
   }
 
   return (
-    <main className="app-shell">
+    <EntryLanguage.Provider value={language}><main className="app-shell">
       <aside className={`sidebar ${menuOpen ? "mobile-open" : ""}`}>
         <div className="brand"><span className="brand-mark">A</span><span>AMS<small>Malaysia</small></span></div>
         <div className="entity-switcher">
           <label>Current account</label>
           <button className={entity === "personal" ? "selected" : ""} onClick={() => changeEntity("personal")}><span className="entity-avatar personal">SL</span><div><strong>Sim Lip Geap</strong><small>Personal · Form BE</small></div>{entity === "personal" && <Check />}</button>
           <button className={entity === "business" ? "selected" : ""} onClick={() => changeEntity("business")}><span className="entity-avatar soleprop">SP</span><div><strong>Sim Lip Geap</strong><small>Sole proprietor · Form B</small></div>{entity === "business" && <Check />}</button>
-          <button className={entity === "company" ? "selected" : ""} onClick={() => changeEntity("company")}><span className="entity-avatar business">SA</span><div><strong>Solver Academy</strong><small>Sdn. Bhd. · Form C</small></div>{entity === "company" && <Check />}</button>
+          <button className={entity === "company" ? "selected" : ""} onClick={() => changeEntity("company")}><span className="entity-avatar business" aria-hidden="true">C</span><div><strong className="company-name" translate="no">{companyName}</strong><small>Sdn. Bhd. · Form C</small></div>{entity === "company" && <Check />}</button>
         </div>
         <nav aria-label="Main navigation">
           <button className={tab === "overview" ? "active" : ""} onClick={() => navigate("overview")}><LayoutDashboard /> Overview</button>
+          {isCompany && <button className={tab === "company-books" ? "active" : ""} onClick={() => navigate("company-books")}><BookOpen /> Company books</button>}
           <button className={tab === "receipts" ? "active" : ""} onClick={() => { setSelectedCategory(null); navigate("receipts"); }}><ReceiptText /> Receipts <span className="nav-count">{entityReceipts.length}</span></button>
           {!isPersonal && <button className={tab === "bank" ? "active" : ""} onClick={() => navigate("bank")}><Landmark /> Bank matching {bankRows.some((row) => row.status !== "Matched") && <span className="nav-alert">{bankRows.filter((row) => row.status !== "Matched").length}</span>}</button>}
           {!isPersonal && <button className={tab === "myinvois" ? "active" : ""} onClick={() => navigate("myinvois")}><ScanLine /> MyInvois</button>}
@@ -1046,25 +1148,27 @@ export default function Home() {
         <div className="sidebar-bottom">
           <div className="tax-card"><span className="mini-icon"><FileCheck2 /></span><strong>YA 2026 · Form {currentForm}</strong><p>{filingPercent}% of filing information marked ready.</p><button onClick={() => navigate("filing")}>Open filing checklist <ArrowUpRight /></button></div>
           <button className="help"><CircleHelp /> Help & tax guide</button>
-          <div className="profile"><span>{isCompany ? "SA" : "SL"}</span><div><strong>{currentName}</strong><small>{isPersonal ? "Individual taxpayer" : isCompany ? "Sdn. Bhd. company" : "Sole proprietor"}</small></div><ChevronDown /></div>
+          <div className="profile"><span>{isCompany ? "C" : "SL"}</span><div><strong className={isCompany ? "company-name" : undefined} translate={isCompany ? "no" : undefined}>{currentName}</strong><small>{isPersonal ? "Individual taxpayer" : isCompany ? "Sdn. Bhd. company" : "Sole proprietor"}</small></div><ChevronDown /></div>
         </div>
       </aside>
 
       <section className="workspace">
         <header>
           <button className="mobile-menu" aria-label="Open menu" onClick={() => setMenuOpen(true)}><Menu /></button>
-          <div><p className="eyebrow">{isPersonal ? "SIM LIP GEAP · PERSONAL · FORM BE" : isCompany ? "SOLVER ACADEMY SDN. BHD. · MPERS · FORM C" : "SIM LIP GEAP · SOLE PROPRIETOR · FORM B"}</p><h1>{tab === "overview" ? `Good morning, ${isCompany ? "Solver" : "Sim"}` : tab === "receipts" ? selectedCategory ? `${selectedCategory === "Toll Fee" ? "Toll & Parking" : selectedCategory} receipts` : `${currentAccountLabel} receipts` : tab === "bank" ? "Bank reconciliation" : tab === "myinvois" ? "MyInvois records" : tab === "ledger" ? "General Ledger & Trial Balance" : tab === "pl" ? "Profit & Loss" : tab === "balance" ? "Balance Sheet" : tab === "cashflow" ? "Cash Flow Statement" : tab === "compliance" ? "LHDN Compliance Centre" : tab === "filing" ? `Borang ${currentForm} information checklist` : tab === "stamp" ? "Stamp Duty" : tab === "audit" ? "Seven-year Audit Pack" : isPersonal ? "Tax-ready summary" : isCompany ? "Form C tax computation" : "Form B tax summary"}</h1></div>
+          <div><p className="eyebrow">{isPersonal ? "SIM LIP GEAP · PERSONAL · FORM BE" : isCompany ? <><span className="company-name" translate="no">{companyName}</span> · MPERS · FORM C</> : "SIM LIP GEAP · SOLE PROPRIETOR · FORM B"}</p><h1>{tab === "overview" ? (isCompany ? "Company overview" : "Good morning, Sim") : tab === "company-books" ? "Company books" : tab === "receipts" ? selectedCategory ? `${selectedCategory === "Toll Fee" ? "Toll & Parking" : selectedCategory} receipts` : `${currentAccountLabel} receipts` : tab === "bank" ? "Bank reconciliation" : tab === "myinvois" ? "MyInvois records" : tab === "ledger" ? "General Ledger & Trial Balance" : tab === "pl" ? "Profit & Loss" : tab === "balance" ? "Balance Sheet" : tab === "cashflow" ? "Cash Flow Statement" : tab === "compliance" ? "LHDN Compliance Centre" : tab === "filing" ? `Borang ${currentForm} information checklist` : tab === "stamp" ? "Stamp Duty" : tab === "audit" ? "Seven-year Audit Pack" : isPersonal ? "Tax-ready summary" : isCompany ? "Form C tax computation" : "Form B tax summary"}</h1></div>
           <div className="header-actions"><div className="language-switch" role="group" aria-label="Language"><Languages /><button className={language === "zh" ? "active" : ""} aria-pressed={language === "zh"} onClick={() => setLanguage("zh")}>中文</button><button className={language === "en" ? "active" : ""} aria-pressed={language === "en"} onClick={() => setLanguage("en")}>EN</button></div><button className="icon-btn" aria-label="Notifications"><Bell /></button><button className="primary" onClick={() => setUploadOpen(true)}><Plus /> Upload receipt</button></div>
         </header>
+
+        {tab === "company-books" && isCompany && <CompanyBooksWorkspace companyName={companyName} language={language} onNavigate={navigate} />}
 
         {tab === "overview" && (
           <div className="content">
             <section className="welcome-panel">
-              <div><span className="pill"><Sparkles /> {isPersonal ? "Personal tax relief" : isCompany ? "Sdn. Bhd. accounting" : "Sole proprietor records"}</span><h2>{isPersonal ? <>Sim Lip Geap’s personal<br />expenses, kept separate.</> : isCompany ? <>Solver Academy’s company<br />accounts, under control.</> : <>Sim Lip Geap’s business<br />expenses for Form B.</>}</h2><p>{isPersonal ? "Track personal spending and identify possible Form BE relief records without mixing them into the company account." : isCompany ? "Turn receipts and journals into a balanced MPERS General Ledger, P&L, Balance Sheet, Cash Flow and Form C working papers." : "Record sole proprietor income and expenses in a separate General Ledger, P&L, Balance Sheet and Cash Flow for Form B."}</p><div className="hero-actions"><button className="dark-button" onClick={() => isPersonal ? setUploadOpen(true) : setTab("ledger")}>{isPersonal ? <Paperclip /> : <BookOpen />} {isPersonal ? "Upload personal receipt" : isCompany ? "Open company accounts" : "Open Form B accounts"}</button>{!isPersonal && <button className="secondary" onClick={() => setUploadOpen(true)}><Paperclip /> {isCompany ? "Upload company receipt" : "Upload Form B receipt"}</button>}</div><small>Saved to {isCompany ? "Solver Academy Sdn. Bhd." : isPersonal ? "Sim Lip Geap · Personal" : "Sim Lip Geap · Sole proprietor"}</small></div>
+              <div><span className="pill"><Sparkles /> {isPersonal ? "Personal tax relief" : isCompany ? "Sdn. Bhd. accounting" : "Sole proprietor records"}</span><h2>{isPersonal ? <>Sim Lip Geap’s personal<br />expenses, kept separate.</> : isCompany ? <span className="company-name" translate="no">{companyName}</span> : <>Sim Lip Geap’s business<br />expenses for Form B.</>}</h2><p>{isPersonal ? "Track personal spending and identify possible Form BE relief records without mixing them into the company account." : isCompany ? "Turn receipts and journals into a balanced MPERS General Ledger, P&L, Balance Sheet, Cash Flow and Form C working papers." : "Record sole proprietor income and expenses in a separate General Ledger, P&L, Balance Sheet and Cash Flow for Form B."}</p><div className="hero-actions"><button className="dark-button" onClick={() => isPersonal ? setUploadOpen(true) : setTab(isCompany ? "company-books" : "ledger")}>{isPersonal ? <Paperclip /> : <BookOpen />} {isPersonal ? "Upload personal receipt" : isCompany ? "Company books" : "Open Form B accounts"}</button>{!isPersonal && <button className="secondary" onClick={() => setUploadOpen(true)}><Paperclip /> {isCompany ? "Upload company receipt" : "Upload Form B receipt"}</button>}</div><small>{isCompany ? <button type="button" className="company-name-edit" ref={companyNameButton} onClick={() => setCompanyEditorOpen(true)}><Pencil /> Edit company name</button> : <>Saved to {isPersonal ? "Sim Lip Geap · Personal" : "Sim Lip Geap · Sole proprietor"}</>}</small></div>
               <div className="receipt-stack" aria-hidden="true"><div className="receipt-paper back"></div><div className="receipt-paper front"><div className="receipt-top"><span className="logo-dot">{entity === "personal" ? "K" : "P"}</span><div><b>{entity === "personal" ? "KPJ MEDICAL" : "PETRONAS"}</b><small>{entity === "personal" ? "Personal receipt" : "Business receipt"}</small></div><span className="verified"><Check /></span></div><div className="scan-lines"><i></i><i></i><i></i></div><div className="receipt-total"><span>Total</span><strong>{entity === "personal" ? "RM 180.00" : "RM 120.50"}</strong></div><div className="category-tag">{entity === "personal" ? <HeartPulse /> : <Fuel />} {entity === "personal" ? "Medical" : "Petrol"} <span>{entity === "personal" ? "Form BE" : "80% use"}</span></div></div></div>
             </section>
 
-            <section className="expense-guide"><div className="guide-head"><div><span>{isPersonal ? "PERSONAL ACCOUNT" : isCompany ? "COMPANY ACCOUNT" : "SOLE PROPRIETOR ACCOUNT"}</span><h3>{isPersonal ? "What Sim Lip Geap can organise" : isCompany ? "Solver Academy Sdn. Bhd. accounting" : "Sim Lip Geap · Form B business records"}</h3><p>{isPersonal ? "Possible relief evidence is shown separately from ordinary personal spending." : isCompany ? "Company records flow through double-entry journals before appearing in MPERS reports and Form C." : "Only genuine sole proprietor business records appear in Form B."}</p></div><span className={`account-badge ${entity}`}><ShieldCheck /> Form {currentForm}</span></div><div className="guide-grid">{(isPersonal ? [
+            <section className="expense-guide"><div className="guide-head"><div><span>{isPersonal ? "PERSONAL ACCOUNT" : isCompany ? "COMPANY ACCOUNT" : "SOLE PROPRIETOR ACCOUNT"}</span><h3>{isPersonal ? "What Sim Lip Geap can organise" : isCompany ? "Company expense categories" : "Sim Lip Geap · Form B business records"}</h3><p>{isPersonal ? "Possible relief evidence is shown separately from ordinary personal spending." : isCompany ? "Company records flow through double-entry journals before appearing in MPERS reports and Form C." : "Only genuine sole proprietor business records appear in Form B."}</p></div><span className={`account-badge ${entity}`}><ShieldCheck /> Form {currentForm}</span></div><div className="guide-grid">{(isPersonal ? [
               { category: "Medical" as Category, note: "Medical treatment and eligible care" }, { category: "Lifestyle" as Category, note: "Books, devices and eligible lifestyle items" }, { category: "Education" as Category, note: "Eligible self-education fees" }, { category: "Insurance" as Category, note: "Life and medical insurance records" }, { category: "EPF & SOCSO" as Category, note: "Contribution statements" }, { category: "Zakat" as Category, note: "Zakat payment receipts" }
             ] : [
               { category: "Petrol" as Category, note: "Business travel, toll and parking" }, { category: "Stationery" as Category, note: "Office supplies and printing" }, { category: "Mobile" as Category, note: "Business-use phone and internet" }, { category: "Software & Subscriptions" as Category, note: "Cloud tools and business software" }, { category: "Advertising & Marketing" as Category, note: "Ads, design and promotion" }, { category: "Professional Fees" as Category, note: "Accounting, audit and legal services" }
@@ -1087,33 +1191,33 @@ export default function Home() {
               <div className="panel tax-readiness"><div className="panel-head"><div><h3>Tax readiness</h3><p>Form {currentForm} · YA 2026</p></div><span className="score">{filingPercent}%</span></div><div className="donut" style={{ background: `conic-gradient(var(--green) 0 ${filingPercent}%, #edf0ed ${filingPercent}%)` }}><div><strong>{filingPercent}%</strong><span>ready</span></div></div><ul><li><span className="dot green"></span><div><b>{entityReceipts.length - totals.review} receipts categorised</b><small>{isPersonal ? "Relief and personal spend separated" : isCompany ? "Company records documented" : "Sole proprietor records documented"}</small></div><Check /></li><li><span className="dot orange"></span><div><b>{totals.review} receipt needs attention</b><small>{isPersonal ? "Relief eligibility not confirmed" : "Business purpose not confirmed"}</small></div><ChevronRight /></li></ul><button className="text-button" onClick={() => setTab(isCompany ? "ledger" : "tax")}>{isCompany ? "Open General Ledger" : "Open tax checklist"} <ArrowUpRight /></button></div>
             </section>
 
-            <ReceiptTable entity={entity} receipts={filtered.slice(0, 5)} query={query} setQuery={setQuery} onViewAll={() => { setSelectedCategory(null); setTab("receipts"); }} onEdit={(receipt) => { setDraft(receipt); setUploadOpen(true); }} onOpenEvidence={openReceiptEvidence} onExport={exportCsv} />
+            <ReceiptTable entity={entity} companyName={companyName} receipts={filtered.slice(0, 5)} query={query} setQuery={setQuery} onViewAll={() => { setSelectedCategory(null); setTab("receipts"); }} onEdit={(receipt) => { setDraft(receipt); setUploadOpen(true); }} onOpenEvidence={openReceiptEvidence} onExport={exportCsv} />
           </div>
         )}
 
-        {tab === "receipts" && <div className="content receipt-page">{selectedCategory ? <CategoryReceiptHero category={selectedCategory} receipts={selectedCategoryReceipts} onBack={() => { setSelectedCategory(null); setQuery(""); }} onUpload={() => { setDraft(null); setUploadOpen(true); }} /> : <ReceiptWorkflow entity={entity} receiptCount={entityReceipts.length} evidenceCount={entityReceipts.filter((receipt) => receipt.hasEvidence).length} onUpload={() => { setDraft(null); setUploadOpen(true); }} />}<ReceiptTable entity={entity} receipts={filtered} query={query} setQuery={setQuery} onViewAll={() => { setDraft(null); setUploadOpen(true); }} onEdit={(receipt) => { setDraft(receipt); setUploadOpen(true); }} onOpenEvidence={openReceiptEvidence} onExport={exportCsv} full activeCategory={selectedCategory} /></div>}
+        {tab === "receipts" && <div className="content receipt-page">{selectedCategory ? <CategoryReceiptHero category={selectedCategory} receipts={selectedCategoryReceipts} onBack={() => { setSelectedCategory(null); setQuery(""); }} onUpload={() => { setDraft(null); setUploadOpen(true); }} /> : <ReceiptWorkflow entity={entity} companyName={companyName} receiptCount={entityReceipts.length} evidenceCount={entityReceipts.filter((receipt) => receipt.hasEvidence).length} onUpload={() => { setDraft(null); setUploadOpen(true); }} />}<ReceiptTable entity={entity} companyName={companyName} receipts={filtered} query={query} setQuery={setQuery} onViewAll={() => { setDraft(null); setUploadOpen(true); }} onEdit={(receipt) => { setDraft(receipt); setUploadOpen(true); }} onOpenEvidence={openReceiptEvidence} onExport={exportCsv} full activeCategory={selectedCategory} /></div>}
 
         {tab === "stamp" && <StampDutyWorkspace entity={entity} language={language} onToast={stampToast} />}
 
         {tab === "bank" && (
           <div className="content feature-page">
-            <section className="feature-hero compact"><div><span className="pill"><Landmark /> Bank matching</span><h2>Find payments without receipts.</h2><p>Import a Malaysian bank or e-wallet CSV. AMS matches amount, date and merchant so nothing is missed.</p></div><label className="dark-button file-button"><FileUp /> Import statement<input type="file" accept=".csv,text/csv" onChange={(e) => e.target.files?.[0] && importBankStatement(e.target.files[0])} /></label></section>
+            <section className="feature-hero compact"><div><span className="pill"><Landmark /> Bank matching</span><h2>Find payments without receipts.</h2><p>Import a Malaysian bank or e-wallet CSV. Treat matches as suggestions and check them against the original bank statement.</p></div><label className="dark-button file-button"><FileUp /> Import statement<input type="file" accept=".csv,text/csv" onChange={(e) => e.target.files?.[0] && importBankStatement(e.target.files[0])} /></label><EntryFeedback check={bankImportCheck} /></section>
             <section className="metric-grid bank-metrics"><article><div className="metric-icon mint"><BadgeCheck /></div><span>Auto-matched</span><strong>{bankRows.filter((r) => r.status === "Matched").length}</strong><small>{currency(bankRows.filter((r) => r.status === "Matched").reduce((s, r) => s + r.amount, 0))} linked to receipts</small></article><article><div className="metric-icon yellow"><AlertCircle /></div><span>Missing receipts</span><strong>{bankRows.filter((r) => r.status !== "Matched").length}</strong><small>{currency(bankRows.filter((r) => r.status !== "Matched").reduce((s, r) => s + r.amount, 0))} needs evidence</small></article><article><div className="metric-icon lavender"><WalletCards /></div><span>Statement total</span><strong>{currency(bankRows.reduce((s, r) => s + r.amount, 0))}</strong><small>Latest CSV import</small></article><article><div className="metric-icon peach"><ShieldCheck /></div><span>Match rate</span><strong>{Math.round(bankRows.filter((r) => r.status === "Matched").length / Math.max(bankRows.length, 1) * 100)}%</strong><small>{bankRows.filter((r) => r.status === "Matched").length} of {bankRows.length} transactions</small></article></section>
-            <section className="panel data-panel"><div className="panel-head"><div><h3>Imported statement</h3><p>CSV matching by amount and receipt record</p></div><span className="safe-chip"><ShieldCheck /> Browser-local</span></div><div className="table-wrap"><table><thead><tr><th>Date</th><th>Bank description</th><th>Matched receipt</th><th>Status</th><th>Amount</th></tr></thead><tbody>{bankRows.map((item, index) => <tr key={`${item.description}-${index}`}><td>{item.date}</td><td><strong>{item.description}</strong></td><td>{item.matched || <button className="link-action" onClick={() => { setDraft(null); setUploadOpen(true); }}>+ Add receipt</button>}</td><td><span className={`match-status ${item.status === "Matched" ? "matched" : "missing"}`}>{item.status === "Matched" ? <Check /> : <AlertCircle />}{item.status}</span></td><td><strong>{currency(item.amount)}</strong></td></tr>)}</tbody></table></div></section>
+            <section className="panel data-panel"><div className="panel-head"><div><h3>Imported statement</h3><p>CSV matching by amount and receipt record</p></div><span className="safe-chip"><ShieldCheck /> Browser-local</span></div><div className="table-wrap"><table><thead><tr><th>Date</th><th>Bank description</th><th>Matched receipt</th><th>Status</th><th>Amount</th></tr></thead><tbody>{bankRows.map((item, index) => <tr key={`${item.description}-${index}`}><td>{item.date}</td><td><strong>{item.description}</strong></td><td>{item.matched || <button className="link-action" onClick={() => { setDraft(null); setUploadOpen(true); }}>+ Add receipt</button>}</td><td><EntryFeedback check={item.status === "Matched" ? entryCheck("review", "Suggested match", "建议配对") : entryCheck("review", "Missing receipt", "缺少单据")} /></td><td><strong>{currency(item.amount)}</strong></td></tr>)}</tbody></table></div></section>
           </div>
         )}
 
         {tab === "myinvois" && (
           <div className="content feature-page">
-            <section className="feature-hero myinvois-hero"><div><span className="pill"><ScanLine /> Malaysia e-Invoice</span><h2>Keep receipts and MyInvois together.</h2><p>{currentName} · {currentAccountLabel}. Imported UUID records remain inside this selected account and are marked Review until you confirm their business treatment.</p><div className="hero-actions"><label className="dark-button file-button"><FileUp /> Import MyInvois file<input type="file" accept=".csv,.json,application/json,text/csv" onChange={(e) => e.target.files?.[0] && importMyInvois(e.target.files[0])} /></label><button className="secondary" disabled title="Camera QR verification is not enabled in this browser-local version"><ScanLine /> QR scan unavailable</button></div></div><div className="einvoice-card"><span className="einvoice-brand">MY<span>INVOIS</span></span><div className="qr-placeholder"><ScanLine /></div><small>{entityInvoices.length ? "UUID RECORDED" : "AWAITING IMPORT"}</small><strong>{entityInvoices[0]?.myInvoisUuid || "No UUID yet"}</strong><p>{entityInvoices[0] ? `${entityInvoices[0].merchant} · ${currency(entityInvoices[0].amount)}` : `${currentName} · ${currentAccountLabel}`}</p><span className="verified-line">{entityInvoices.length ? <Check /> : <AlertCircle />}{entityInvoices.length ? "Reference linked" : "Import a MyInvois file"}</span></div></section>
+            <section className="feature-hero myinvois-hero"><div><span className="pill"><ScanLine /> Malaysia e-Invoice</span><h2>Keep receipts and MyInvois together.</h2><p>{isCompany ? <span className="company-name" translate="no">{companyName}</span> : currentName} · {currentAccountLabel}. Imported UUID records remain inside this selected account and are marked Review until you confirm their business treatment.</p><div className="hero-actions"><label className="dark-button file-button"><FileUp /> Import MyInvois file<input type="file" accept=".csv,.json,application/json,text/csv" onChange={(e) => e.target.files?.[0] && importMyInvois(e.target.files[0])} /></label><button className="secondary" disabled title="Camera QR verification is not enabled in this browser-local version"><ScanLine /> QR scan unavailable</button></div><EntryFeedback check={invoiceImportCheck} /></div><div className="einvoice-card"><span className="einvoice-brand">MY<span>INVOIS</span></span><div className="qr-placeholder"><ScanLine /></div><small>{entityInvoices.length ? "UUID RECORDED" : "AWAITING IMPORT"}</small><strong>{entityInvoices[0]?.myInvoisUuid || "No UUID yet"}</strong><p>{entityInvoices[0] ? `${entityInvoices[0].merchant} · ${currency(entityInvoices[0].amount)}` : `${isCompany ? <span className="company-name" translate="no">{companyName}</span> : currentName} · ${currentAccountLabel}`}</p><span className="verified-line">{entityInvoices.length ? <Check /> : <AlertCircle />}{entityInvoices.length ? "Reference linked" : "Import a MyInvois file"}</span></div></section>
             <section className="integration-grid"><article className="panel"><span className="mini-icon green"><BadgeCheck /></span><div><h3>{entityInvoices.length} UUID-linked documents</h3><p>Recorded references; not API-validated by AMS</p></div></article><article className="panel"><span className="mini-icon yellow"><AlertCircle /></span><div><h3>{entityReceipts.length - entityInvoices.length} receipts without UUID</h3><p>Normal receipt or exempt supplier</p></div></article><article className="panel"><span className="mini-icon violet"><ShieldCheck /></span><div><h3>Account isolation</h3><p>No records from another taxpayer appear here</p></div></article></section>
-            <section className="panel data-panel"><div className="panel-head"><div><h3>e-Invoice register</h3><p>{currentName} · {currentAccountLabel}</p></div><a href="https://mytax.hasil.gov.my" target="_blank" rel="noreferrer" className="text-button">Open MyTax <ArrowUpRight /></a></div><div className="einvoice-list">{entityInvoices.map((receipt) => { const Icon = categoryMeta[receipt.category].icon; return <div key={receipt.id}><span className="cat-icon green"><Icon /></span><p><b>{receipt.merchant}</b><small>{receipt.date} · {receipt.category}</small></p><code>{receipt.myInvoisUuid}</code><strong>{currency(receipt.amount)}</strong><span className="status-ready"><Check /> Recorded</span></div>; })}{!entityInvoices.length && <div className="empty-invoices"><ScanLine /><p><b>No MyInvois records in this account</b><small>Import a CSV/JSON file or add a UUID to a receipt.</small></p></div>}</div></section>
+            <section className="panel data-panel"><div className="panel-head"><div><h3>e-Invoice register</h3><p>{isCompany ? <span className="company-name" translate="no">{companyName}</span> : currentName} · {currentAccountLabel}</p></div><a href="https://mytax.hasil.gov.my" target="_blank" rel="noreferrer" className="text-button">Open MyTax <ArrowUpRight /></a></div><div className="einvoice-list">{entityInvoices.map((receipt) => { const Icon = categoryMeta[receipt.category].icon; return <div key={receipt.id}><span className="cat-icon green"><Icon /></span><p><b>{receipt.merchant}</b><small>{receipt.date} · {receipt.category}</small></p><code>{receipt.myInvoisUuid}</code><strong>{currency(receipt.amount)}</strong><EntryFeedback check={notVerifiedByHasIl} /></div>; })}{!entityInvoices.length && <div className="empty-invoices"><ScanLine /><p><b>No MyInvois records in this account</b><small>Import a CSV/JSON file or add a UUID to a receipt.</small></p></div>}</div></section>
           </div>
         )}
 
-        {!isPersonal && (["ledger", "pl", "balance", "cashflow", "tax"] as string[]).includes(tab) && <CompanyAccounting key={isCompany ? "company-ledger" : "sole-proprietor-ledger"} mode={isCompany ? "company" : "soleProprietor"} view={tab as CompanyAccountingView} receipts={isCompany ? companyAccountingReceipts : soleProprietorAccountingReceipts} onToast={(message) => { setToast(message); setTimeout(() => setToast(""), 3600); }} />}
+        {!isPersonal && (["ledger", "pl", "balance", "cashflow", "tax"] as string[]).includes(tab) && <CompanyAccounting key={isCompany ? "company-ledger" : "sole-proprietor-ledger"} mode={isCompany ? "company" : "soleProprietor"} view={tab as CompanyAccountingView} companyName={companyName} filingChecks={filingChecks} receipts={isCompany ? companyAccountingReceipts : soleProprietorAccountingReceipts} onToast={(message) => { setToast(message); setTimeout(() => setToast(""), 3600); }} />}
 
-        {tab === "compliance" && <LhdnComplianceCentre key={`${entity}-${language}`} entity={entity} language={language} filingPercent={filingPercent} receiptCount={entityReceipts.length} evidenceCount={entityReceipts.filter((receipt) => receipt.hasEvidence).length} reviewCount={entityReceipts.filter((receipt) => receipt.taxUse === "Review").length} />}
+        {tab === "compliance" && <LhdnComplianceCentre key={`${entity}-${language}`} entity={entity} companyName={companyName} language={language} filingPercent={filingPercent} receiptCount={entityReceipts.length} evidenceCount={entityReceipts.filter((receipt) => receipt.hasEvidence).length} reviewCount={entityReceipts.filter((receipt) => receipt.taxUse === "Review").length} />}
 
         {tab === "filing" && (
           <div className="content filing-page">
@@ -1121,14 +1225,14 @@ export default function Home() {
               <div>
                 <span className="pill"><ClipboardCheck /> YA 2026 preparation</span>
                 <h2>Borang {activeForm} information, all in one place.</h2>
-                <p>{isPersonal ? "Collect Sim Lip Geap’s employment income, other non-business income, relief, rebate and tax-payment records before filing." : isCompany ? "Prepare Solver Academy Sdn. Bhd.’s MPERS financial statements, tax computation, CP204 records, Form C and MITRS documents." : "Prepare Sim Lip Geap’s sole proprietor P&L, tax adjustments, CP500 payments, personal reliefs and Borang B records."}</p>
+                <p>{isPersonal ? "Collect Sim Lip Geap’s employment income, other non-business income, relief, rebate and tax-payment records before filing." : isCompany ? "Prepare the company’s MPERS financial statements, tax computation, CP204 records, Form C and MITRS documents." : "Prepare Sim Lip Geap’s sole proprietor P&L, tax adjustments, CP500 payments, personal reliefs and Borang B records."}</p>
                 <div className="hero-actions"><button className="dark-button" onClick={saveFilingChecklist} disabled={savingChecklist}>{savingChecklist ? <LoaderCircle className="spinner-inline" /> : <Save />} {savingChecklist ? "Saving…" : "Save checklist"}</button><a className="secondary filing-link" href="https://mytax.hasil.gov.my" target="_blank" rel="noreferrer">Open MyTax <ArrowUpRight /></a></div>
               </div>
               <div className="filing-score-ring" style={{ "--filing-progress": `${filingPercent}%` } as CSSProperties}><div><strong>{filingPercent}%</strong><span>information ready</span></div></div>
             </section>
 
-            {isCompany && <section className="legal-warning confirmed"><ShieldCheck /><div><strong>Legal entity confirmed: Solver Academy Sdn. Bhd.</strong><p>This company workspace uses Borang C and MPERS. It is completely separated from Sim Lip Geap’s personal Borang BE and sole proprietor Borang B records.</p></div></section>}
-            {entity === "business" && <section className="legal-warning confirmed"><ShieldCheck /><div><strong>Legal entity confirmed: individual sole proprietor</strong><p>This workspace uses Borang B and remains separate from Solver Academy Sdn. Bhd.’s Borang C accounts.</p></div></section>}
+            {isCompany && <section className="legal-warning confirmed"><ShieldCheck /><div><strong>Company account: <span className="company-name" translate="no">{companyName}</span></strong><p>This company workspace uses Borang C and MPERS. It is completely separated from Sim Lip Geap’s personal Borang BE and sole proprietor Borang B records.</p></div></section>}
+            {entity === "business" && <section className="legal-warning confirmed"><ShieldCheck /><div><strong>Legal entity confirmed: individual sole proprietor</strong><p>This workspace uses Borang B and remains separate from the company’s Borang C accounts.</p></div></section>}
             <section className="auto-calc-note"><CircleDollarSign /><div><strong>{isPersonal ? "Receipt-linked amounts update automatically" : isCompany ? "Company receipts create draft journals" : "Form B receipts create draft journals"}</strong><p>{isPersonal ? "Only receipts marked as Relief flow into matching fields. Annual relief limits are not applied automatically, so review the final claim before filing." : isCompany ? "A company receipt affects P&L, Balance Sheet, Cash Flow and Form C only after its balanced journal and business purpose are confirmed and posted." : "A sole proprietor receipt affects the Form B P&L, Balance Sheet and Cash Flow only after its balanced journal and business purpose are confirmed and posted."}</p></div></section>
 
             <section className="filing-summary">
@@ -1139,6 +1243,7 @@ export default function Home() {
               <article><span className="mini-icon blue"><Archive /></span><div><small>Record retention</small><strong>7 years</strong></div></article>
             </section>
 
+            <EntryLegend />
             <div className="filing-sections">
               {currentFilingSections.map((section, sectionIndex) => {
                 const sectionDone = section.items.filter((item) => filingChecks[`${section.id}:${item.id}`]).length;
@@ -1150,23 +1255,26 @@ export default function Home() {
                     const autoAmount = autoFilingAmounts[itemKey];
                     const isManual = manualAmountKeys.includes(itemKey);
                     const amountValue: number | "" = isManual ? (filingAmounts[itemKey] ?? 0) : autoAmount?.amount ? Number(autoAmount.amount.toFixed(2)) : "";
-                    return <div className={`filing-row ${checked ? "checked" : ""}`} key={itemKey}>
-                      <button type="button" className="filing-check" aria-label={`Mark ${item.label} ${checked ? "not ready" : "ready"}`} onClick={() => setFilingChecks((current) => ({ ...current, [itemKey]: !checked }))}>{checked && <Check />}</button>
-                      <button type="button" className="filing-copy" onClick={() => setFilingChecks((current) => ({ ...current, [itemKey]: !checked }))}><b>{item.label}</b><small>{item.detail}</small></button>
+                    const amountCheck = filingAmountCheck(itemKey, amountValue);
+                    const validToConfirm = amountCheck.state !== "error";
+                    return <div className={`filing-row ${checked ? "checked" : ""}`} data-entry-state={validToConfirm ? checked ? "pass" : "review" : "error"} key={itemKey}>
+                      <button type="button" className="filing-check" aria-label={`Mark ${item.label} ${checked ? "not ready" : "ready"}`} aria-pressed={checked} disabled={!validToConfirm} onClick={() => setFilingChecks((current) => ({ ...current, [itemKey]: !checked }))}>{checked && <Check />}</button>
+                      <button type="button" className="filing-copy" disabled={!validToConfirm} onClick={() => setFilingChecks((current) => ({ ...current, [itemKey]: !checked }))}><b>{item.label}</b><small>{item.detail}</small>{checked && <EntryFeedback check={manualConfirmation} />}</button>
                       {item.required && <span className="required-chip">Required</span>}
                       {monetaryFilingKeys.has(itemKey) && <div className={`filing-amount ${isManual ? "manual" : autoAmount?.amount ? "automatic" : "empty"}`}>
-                        <label><span>RM</span><input type="number" min="0" step="0.01" value={amountValue} placeholder="0.00" aria-label={`${item.label} amount in ringgit`} onChange={(event) => {
+                        <label className="entry-money-label"><span>RM</span><CheckedInput check={amountCheck} type="number" min={itemKey === "tax-computation:profit-before-tax" ? -999_999_999.99 : 0} max="999999999.99" step="0.01" value={amountValue} placeholder="0.00" aria-label={`${item.label} amount in ringgit`} onChange={(event) => {
                           const value = event.target.value;
+                          setFilingChecks((current) => ({ ...current, [itemKey]: false }));
                           if (value === "") {
                             setFilingAmounts((current) => { const next = { ...current }; delete next[itemKey]; return next; });
                             setManualAmountKeys((current) => current.filter((key) => key !== itemKey));
                             return;
                           }
-                          setFilingAmounts((current) => ({ ...current, [itemKey]: Math.max(0, Number(value)) }));
+                          setFilingAmounts((current) => ({ ...current, [itemKey]: Number(value) }));
                           setManualAmountKeys((current) => current.includes(itemKey) ? current : [...current, itemKey]);
                         }} /></label>
                         <small>{isManual ? "Manual amount" : autoAmount?.amount ? `${autoAmount.receiptCount} receipt${autoAmount.receiptCount === 1 ? "" : "s"} · Auto-filled` : "Enter amount"}</small>
-                        {isManual && autoAmount && <button type="button" className="reset-auto" onClick={() => { setManualAmountKeys((current) => current.filter((key) => key !== itemKey)); setFilingAmounts((current) => { const next = { ...current }; delete next[itemKey]; return next; }); }}><RotateCcw /> Use automatic</button>}
+                        {isManual && autoAmount && <button type="button" className="reset-auto" onClick={() => { setFilingChecks((current) => ({ ...current, [itemKey]: false })); setManualAmountKeys((current) => current.filter((key) => key !== itemKey)); setFilingAmounts((current) => { const next = { ...current }; delete next[itemKey]; return next; }); }}><RotateCcw /> Use automatic</button>}
                       </div>}
                     </div>;
                   })}</div>
@@ -1174,14 +1282,14 @@ export default function Home() {
               })}
             </div>
 
-            <section className="filing-source-note"><ShieldCheck /><div><strong>{isCompany ? "Company rules linked to official HASiL Form C, CP204 and MITRS sources" : "YA 2026 preparation using the latest official HASiL sources"}</strong><p>{isCompany ? "This is a preparation checklist. Confirm final tax rates, incentives, capital allowance classes and filing positions before submission." : "Recheck eligibility, limits and the final YA 2026 form when HASiL releases it."} AMS organises records and does not replace a licensed tax agent.</p></div><a href={isCompany ? "https://www.hasil.gov.my/en/company/corporate-tax/" : "https://www.hasil.gov.my/en/individual/individual-life-cycle/income-declaration/"} target="_blank" rel="noreferrer">Official HASiL source <ArrowUpRight /></a></section>
+            <section className="filing-source-note"><ShieldCheck /><div><strong>{isCompany ? "Company rules linked to official HASiL Form C, CP204 and MITRS sources" : "YA 2026 preparation using the latest official HASiL sources"}</strong><p>{isCompany ? "This is a preparation checklist. Confirm final tax rates, incentives, capital allowance classes and filing positions before submission." : "Recheck eligibility, limits and the final YA 2026 form when HASiL releases it."} AMS organises records and does not replace a licensed tax agent.</p></div><a href={isCompany ? LHDN_SOURCES.corporateTax.url : "https://www.hasil.gov.my/en/individual/individual-life-cycle/income-declaration/"} target="_blank" rel="noreferrer">Official HASiL source <ArrowUpRight /></a></section>
           </div>
         )}
 
         {tab === "tax" && entity === "personal" && (
           <div className="content tax-page">
             <div className="tax-switch"><button className="active">Form BE <small>Sim Lip Geap · selected</small></button></div>
-            <section className="form-warning"><ShieldCheck /><div><strong>You selected Form BE</strong><p>Solver Academy Sdn. Bhd. records are excluded. Only personal income, rebates and eligible relief evidence appear here.</p></div></section>
+            <section className="form-warning"><ShieldCheck /><div><strong>You selected Form BE</strong><p>Company records are excluded. Only personal income, rebates and eligible relief evidence appear here.</p></div></section>
             <section className="report-hero"><div><span className="pill"><FileCheck2 /> YA 2026 preparation</span><h2>Your personal relief records are organised.</h2><p>Relief limits can change by year. Confirm final YA 2026 eligibility and limits after HASiL publishes the official rules.</p></div><button className="dark-button" onClick={exportCsv}><Download /> Export summary</button></section>
             <section className="report-grid"><div className="panel relief-panel"><div className="panel-head"><div><h3>Sim Lip Geap · Personal relief records</h3><p>Potential Form BE evidence · not company expenses</p></div><strong>{currency(totals.relief)}</strong></div>{(["Medical", "Lifestyle", "Education", "Insurance", "EPF & SOCSO", "Zakat"] as Category[]).map((category) => { const items = entityReceipts.filter((r) => r.category === category && r.taxUse === "Relief"); const amount = items.reduce((sum, r) => sum + r.amount, 0); const Icon = categoryMeta[category].icon; return <div className="relief-row" key={category}><span className={`cat-icon ${categoryMeta[category].tone}`}><Icon /></span><div><b>{category}</b><small>{items.length ? `${items.length} supporting record${items.length > 1 ? "s" : ""}` : "No record uploaded"}</small></div><strong>{currency(amount)}</strong><span className={items.length ? "status-ready" : "review-chip"}>{items.length ? <Check /> : <AlertCircle />}{items.length ? "Recorded" : "Add record"}</span></div>; })}</div><aside className="panel filing-note"><span className="mini-icon"><ShieldCheck /></span><h3>Form BE protection</h3><p>Solver Academy Sdn. Bhd.’s General Ledger and Form C records are completely hidden from Sim Lip Geap’s personal account.</p><ol><li>Confirm employment-only filing status</li><li>Review annual relief limits</li><li>Keep supporting documents for seven years</li></ol></aside></section>
           </div>
@@ -1190,27 +1298,28 @@ export default function Home() {
         {tab === "audit" && (
           <div className="content feature-page">
             <section className="feature-hero audit-hero"><div><span className="pill"><Archive /> LHDN record support</span><h2>One evidence pack. Seven-year-ready.</h2><p>Download the receipt and stamp-duty registers plus the separate PDF evidence archive. PDFs are stored in this browser until you export them; the JSON register alone does not contain the files.</p><div className="hero-actions"><button className="dark-button" onClick={downloadAuditPack}><Download /> Download register JSON</button><button className="secondary" onClick={downloadEvidenceZip}><FileText /> Download evidence PDFs</button></div></div><div className="archive-visual"><Archive /><strong>YA 2026</strong><span>Indicative target if filed in 2027</span><b>31 Dec 2034</b></div></section>
-            <section className="audit-grid"><article className="panel"><span className="check-circle"><Check /></span><h3>{isCompany ? "Solver Academy Sdn. Bhd." : "Sim Lip Geap"} register</h3><p>{entityReceipts.length} records with categories and source-file references.</p></article><article className="panel"><span className="check-circle"><Check /></span><h3>{isPersonal ? "Relief evidence" : "Business purpose"}</h3><p>{entityReceipts.filter((r) => r.businessPurpose).length} records documented; {entityReceipts.filter((r) => r.taxUse === "Review").length} needs review.</p></article><article className="panel"><span className="check-circle"><Check /></span><h3>{isPersonal ? "Personal-only account" : "Bank reconciliation"}</h3><p>{isPersonal ? "No business or company expenses included." : `${bankRows.filter((row) => row.status === "Matched").length} matched transactions and ${bankRows.filter((row) => row.status !== "Matched").length} missing receipts.`}</p></article><article className="panel"><span className="check-circle"><Check /></span><h3>{isPersonal ? "Form BE register" : isCompany ? "Form C and MyInvois register" : "Form B register"}</h3><p>{isPersonal ? `${entityReceipts.filter((r) => r.taxUse === "Relief").length} potential relief records.` : isCompany ? "Company accounting and recorded MyInvois UUID references are included; API validation evidence remains separate." : "Sole proprietor records stay separate from the Sdn. Bhd."}</p></article></section>
+            <section className="audit-grid"><article className="panel"><span className="check-circle"><Check /></span><h3>{isCompany ? <span className="company-name" translate="no">{companyName}</span> : "Sim Lip Geap"} register</h3><p>{entityReceipts.length} records with categories and source-file references.</p></article><article className="panel"><span className="check-circle"><Check /></span><h3>{isPersonal ? "Relief evidence" : "Business purpose"}</h3><p>{entityReceipts.filter((r) => r.businessPurpose).length} records documented; {entityReceipts.filter((r) => r.taxUse === "Review").length} needs review.</p></article><article className="panel"><span className="check-circle"><Check /></span><h3>{isPersonal ? "Personal-only account" : "Bank reconciliation"}</h3><p>{isPersonal ? "No business or company expenses included." : `${bankRows.filter((row) => row.status === "Matched").length} matched transactions and ${bankRows.filter((row) => row.status !== "Matched").length} missing receipts.`}</p></article><article className="panel"><span className="check-circle"><Check /></span><h3>{isPersonal ? "Form BE register" : isCompany ? "Form C and MyInvois register" : "Form B register"}</h3><p>{isPersonal ? `${entityReceipts.filter((r) => r.taxUse === "Relief").length} potential relief records.` : isCompany ? "Company accounting and recorded MyInvois UUID references are included; API validation evidence remains separate." : "Sole proprietor records stay separate from the Sdn. Bhd."}</p></article></section>
             <section className="panel retention"><ShieldCheck /><div><h3>Retention reminder is active</h3><p>Keep the YA 2026 records through the applicable seven-year period. Browser-only data is not a guaranteed backup, so export a copy for your own secure storage and tax agent.</p></div><span className="safe-chip">7 years</span></section>
           </div>
         )}
       </section>
 
-      {uploadOpen && pdfDrafts.length > 0 ? <PdfReviewModal drafts={pdfDrafts} processing={processing} language={language} onChange={(index, receipt) => setPdfDrafts((current) => current.map((item, at) => at === index ? { ...item, receipt } : item))} onRemove={(index) => setPdfDrafts((current) => current.filter((_, at) => at !== index))} onSplit={splitPdfDraft} onSave={savePdfDrafts} onClose={closeUpload} /> : uploadOpen && <UploadModal entity={entity} draft={draft} setDraft={setDraft} processing={processing} progress={progress} fileRef={fileRef} onFile={handleFile} onClose={closeUpload} onSave={saveReceipt} />}
+      {uploadOpen && pdfDrafts.length > 0 ? <PdfReviewModal drafts={pdfDrafts} processing={processing} language={language} onChange={(index, receipt) => setPdfDrafts((current) => current.map((item, at) => at === index ? { ...item, receipt } : item))} onRemove={(index) => setPdfDrafts((current) => current.filter((_, at) => at !== index))} onSplit={splitPdfDraft} onSave={savePdfDrafts} onClose={closeUpload} /> : uploadOpen && <UploadModal entity={entity} companyName={companyName} draft={draft} setDraft={setDraft} processing={processing} progress={progress} fileRef={fileRef} onFile={handleFile} onClose={closeUpload} onSave={saveReceipt} />}
+      {companyEditorOpen && <CompanyNameEditor companyName={companyName} onSave={saveCompanyName} onClose={closeCompanyEditor} />}
       {menuOpen && <button className="menu-backdrop" aria-label="Close menu" onClick={() => setMenuOpen(false)} />}
       {toast && <div className="toast"><Check /> {toast}</div>}
-    </main>
+    </main></EntryLanguage.Provider>
   );
 }
 
-function ReceiptWorkflow({ entity, receiptCount, evidenceCount, onUpload }: { entity: Entity; receiptCount: number; evidenceCount: number; onUpload: () => void }) {
-  const account = entity === "company" ? "Solver Academy Sdn. Bhd." : entity === "business" ? "Sim Lip Geap · Form B" : "Sim Lip Geap · Personal";
+function ReceiptWorkflow({ entity, companyName, receiptCount, evidenceCount, onUpload }: { entity: Entity; companyName: string; receiptCount: number; evidenceCount: number; onUpload: () => void }) {
+  const account = entity === "company" ? companyName : entity === "business" ? "Sim Lip Geap · Form B" : "Sim Lip Geap · Personal";
   return <section className="receipt-workflow">
     <div className="receipt-workflow-copy">
       <span className="pill"><Sparkles /> Smart PDF sorting</span>
       <h2>Upload once. AMS separates every receipt.</h2>
       <p>One PDF may contain food, petrol and toll receipts. AMS cuts each slip into its own PDF, reads the details and suggests a category for you to confirm.</p>
-      <div className="receipt-workflow-actions"><button className="primary" onClick={onUpload}><FileUp /> Upload PDF or photo</button><span><ShieldCheck /> Saved to {account}</span></div>
+      <div className="receipt-workflow-actions"><button className="primary" onClick={onUpload}><FileUp /> Upload PDF or photo</button><span><ShieldCheck /> Saved to {entity === "company" ? <b className="company-name" translate="no">{account}</b> : account}</span></div>
     </div>
     <ol className="receipt-steps" aria-label="Receipt processing steps">
       <li><span>1</span><FileUp /><div><strong>Upload</strong><small>One PDF, many receipts</small></div></li>
@@ -1243,12 +1352,12 @@ function CategoryReceiptHero({ category, receipts, onBack, onUpload }: { categor
   </section>;
 }
 
-function ReceiptTable({ entity, receipts, query, setQuery, onViewAll, onEdit, onOpenEvidence, onExport, full = false, activeCategory = null }: { entity: Entity; receipts: Receipt[]; query: string; setQuery: (v: string) => void; onViewAll: () => void; onEdit: (receipt: Receipt) => void; onOpenEvidence: (receipt: Receipt) => void; onExport: () => void; full?: boolean; activeCategory?: Category | null }) {
-  const accountName = entity === "company" ? "Solver Academy" : "Sim Lip Geap";
+function ReceiptTable({ entity, companyName, receipts, query, setQuery, onViewAll, onEdit, onOpenEvidence, onExport, full = false, activeCategory = null }: { entity: Entity; companyName: string; receipts: Receipt[]; query: string; setQuery: (v: string) => void; onViewAll: () => void; onEdit: (receipt: Receipt) => void; onOpenEvidence: (receipt: Receipt) => void; onExport: () => void; full?: boolean; activeCategory?: Category | null }) {
+  const accountName = entity === "company" ? companyName : "Sim Lip Geap";
   const accountKind = entity === "personal" ? "personal" : entity === "company" ? "company" : "sole proprietor";
   const categoryLabel = activeCategory === "Toll Fee" ? "Toll & Parking" : activeCategory;
   return <section className={`panel receipt-list ${full ? "receipt-list-full" : ""}`}>
-    <div className="panel-head"><div><h3>{full ? activeCategory ? <>{categoryLabel} · <span>Receipt details</span></> : `${accountName} receipts` : "Recent receipts"}</h3><p>{full ? activeCategory ? <>{receipts.length} {receipts.length === 1 ? "item in this category" : "items in this category"}</> : `Only ${accountKind} records are shown` : "Automatically extracted and categorised"}</p></div><div className="table-actions">{full && <><label className="search"><Search /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search receipts" /></label><button className="text-button" onClick={onExport}><Download /> Export CSV</button></>}<button className="text-button" onClick={onViewAll}>{full ? "Add receipt" : "View all"} <ArrowUpRight /></button></div></div>
+    <div className="panel-head"><div><h3>{full ? activeCategory ? <>{categoryLabel} · <span>Receipt details</span></> : entity === "company" ? <><span className="company-name" translate="no">{accountName}</span> · <span>Receipts</span></> : `${accountName} receipts` : "Recent receipts"}</h3><p>{full ? activeCategory ? <>{receipts.length} {receipts.length === 1 ? "item in this category" : "items in this category"}</> : `Only ${accountKind} records are shown` : "Automatically extracted and categorised"}</p></div><div className="table-actions">{full && <><label className="search"><Search /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search receipts" /></label><button className="text-button" onClick={onExport}><Download /> Export CSV</button></>}<button className="text-button" onClick={onViewAll}>{full ? "Add receipt" : "View all"} <ArrowUpRight /></button></div></div>
     {full && <div className="receipt-click-hint"><FileText /><span><strong>Need the original?</strong> Click any blue amount with the PDF icon to open that exact receipt.</span></div>}
     <div className="table-wrap"><table className="receipt-table"><thead><tr><th>Merchant</th><th>Date</th><th>Category</th><th>Tax use</th><th>{entity === "personal" ? "Account" : "Business use"}</th><th>{entity === "personal" ? "Amount" : "Claimable"}</th><th></th></tr></thead><tbody>{receipts.map((receipt) => {
       const Icon = categoryMeta[receipt.category].icon;
@@ -1269,6 +1378,45 @@ function useModalEscape(onClose: () => void, disabled = false) {
   }, [disabled, onClose]);
 }
 
+function CompanyNameEditor({ companyName, onSave, onClose }: { companyName: string; onSave: (name: string) => boolean; onClose: () => void }) {
+  const [name, setName] = useState(companyName);
+  const [error, setError] = useState("");
+  useModalEscape(onClose);
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const normalized = normalizeCompanyName(name);
+    if (!normalized) {
+      setError("Enter a valid company name.");
+      return;
+    }
+    if (!onSave(normalized)) setError("This browser could not save the company name.");
+  }
+
+  return <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="company-name-title" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }} onKeyDown={(event) => {
+    if (event.key !== "Tab") return;
+    const controls = event.currentTarget.querySelectorAll<HTMLElement>("button, input");
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  }}>
+    <div className="modal">
+      <div className="modal-head">
+        <div><span className="pill"><BriefcaseBusiness /> Sdn. Bhd. · Form C</span><h2 id="company-name-title">Edit company name</h2><p>Use the name shown on your SSM registration. This only changes the name in AMS on this browser. Receipts and journals stay in the same account.</p></div>
+        <button type="button" className="icon-btn modal-close" aria-label="Close" onClick={onClose}><X /></button>
+      </div>
+      <form className="receipt-form" onSubmit={submit}>
+        <label>Company name<CheckedInput check={!name ? notEntered : normalizeCompanyName(name) ? formatPassed : entryCheck("error", "Enter a valid company name", "请输入有效的公司名称")} value={name} maxLength={COMPANY_NAME_MAX_LENGTH} autoFocus required onChange={(event) => { setName(event.target.value); setError(""); }} /></label>
+        {error && <p className="pdf-blocking-warning" role="alert">{error}</p>}
+        <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button type="submit" className="primary"><Check /> Save company name</button></div>
+      </form>
+    </div>
+  </div>;
+}
+
 function InsuranceEntertainmentFields({ receipt, onChange, compact = false }: { receipt: Receipt; onChange: (receipt: Receipt) => void; compact?: boolean }) {
   const treatment = insuranceEntertainmentTreatment(receipt);
   const purpose = receipt.entertainmentPurpose || "";
@@ -1276,7 +1424,7 @@ function InsuranceEntertainmentFields({ receipt, onChange, compact = false }: { 
   const update = (changes: Partial<Receipt>) => onChange(applyInsuranceEntertainmentRules(receipt, changes));
   const clientMeal = purpose === "existing-client" || purpose === "potential-client";
   return <section className={`insurance-entertainment ${treatment.ready ? "ready" : "review"} ${compact ? "compact" : ""}`}>
-    <div className="insurance-entertainment-head"><div><strong>Insurance client entertainment</strong><small>LHDN treatment depends on who attended and why.</small></div><a href="https://phl.hasil.gov.my/pdf/pdfam/PR_4_2015.pdf" target="_blank" rel="noreferrer">LHDN PR 4/2015 <ArrowUpRight /></a></div>
+    <div className="insurance-entertainment-head"><div><strong>Insurance client entertainment</strong><small>LHDN treatment depends on who attended and why.</small></div><a href="https://www.hasil.gov.my/wp-content/uploads/PR_4_2015.pdf" target="_blank" rel="noreferrer">LHDN PR 4/2015 <ArrowUpRight /></a></div>
     <label>Meal / entertainment purpose<select value={purpose} onChange={(event) => update({ entertainmentPurpose: normalizeInsuranceEntertainmentPurpose(event.target.value) })}>
       <option value="">Select purpose — keep in Review</option>
       <option value="existing-client">Existing insurance client — 50%</option>
@@ -1285,8 +1433,8 @@ function InsuranceEntertainmentFields({ receipt, onChange, compact = false }: { 
       <option value="sales-event">Insurance product launch / public sales event — 100%</option>
       <option value="private-meal">Private or owner meal — 0%</option>
     </select></label>
-    {clientMeal && <div className="form-row"><label>Client name<input maxLength={160} value={receipt.clientName || ""} onChange={(event) => update({ clientName: event.target.value })} placeholder="Required for client entertainment" /></label><label>Policy / quotation reference (optional)<input maxLength={160} value={receipt.policyReference || ""} onChange={(event) => update({ policyReference: event.target.value })} placeholder="Policy, quotation or case reference" /></label></div>}
-    {purpose && purpose !== "private-meal" && <div className="form-row"><label>Business purpose<input maxLength={500} value={receipt.businessPurpose || ""} onChange={(event) => update({ businessPurpose: event.target.value })} placeholder={purpose === "existing-client" ? "e.g. policy review or renewal discussion" : purpose === "potential-client" ? "e.g. insurance proposal discussion" : purpose === "employee-meal" ? "e.g. staff annual dinner" : "e.g. public insurance product launch"} /></label><label>Participants / event details (optional)<input maxLength={500} value={receipt.participants || ""} onChange={(event) => update({ participants: event.target.value })} placeholder="Names or event details" /></label></div>}
+    {clientMeal && <div className="form-row"><label>Client name<CheckedInput check={textEntryCheck(receipt.clientName || "", { review: true })} maxLength={160} value={receipt.clientName || ""} onChange={(event) => update({ clientName: event.target.value })} placeholder="Required for client entertainment" /></label><label>Policy / quotation reference (optional)<CheckedInput check={textEntryCheck(receipt.policyReference || "", { review: true })} maxLength={160} value={receipt.policyReference || ""} onChange={(event) => update({ policyReference: event.target.value })} placeholder="Policy, quotation or case reference" /></label></div>}
+    {purpose && purpose !== "private-meal" && <div className="form-row"><label>Business purpose<CheckedInput check={receiptPurposeCheck(receipt)} maxLength={500} value={receipt.businessPurpose || ""} onChange={(event) => update({ businessPurpose: event.target.value })} placeholder={purpose === "existing-client" ? "e.g. policy review or renewal discussion" : purpose === "potential-client" ? "e.g. insurance proposal discussion" : purpose === "employee-meal" ? "e.g. staff annual dinner" : "e.g. public insurance product launch"} /></label><label>Participants / event details (optional)<CheckedInput check={textEntryCheck(receipt.participants || "", { max: 500, review: true })} maxLength={500} value={receipt.participants || ""} onChange={(event) => update({ participants: event.target.value })} placeholder="Names or event details" /></label></div>}
     <div className="entertainment-result"><span>{treatment.label}</span><strong>{treatment.businessUse}% · claimable {currency(claimable)}</strong></div>
     {purpose === "potential-client" && <small className="entertainment-warning">Ordinary meals with a potential customer are not deducted automatically. Keep this in Review for tax-agent confirmation.</small>}
   </section>;
@@ -1299,55 +1447,63 @@ function PdfReviewModal({ drafts, processing, language, onChange, onRemove, onSp
   const categorised = drafts.filter(({ receipt }) => receipt.category !== "Others").length;
   const validations = drafts.map(({ receipt }) => validateReceiptDraft(receipt));
   const entertainmentReviews = drafts.map(({ receipt }) => isSoleProprietorEntertainment(receipt.entity, receipt.category) && !insuranceEntertainmentTreatment(receipt).ready);
-  const needsDetails = validations.filter((validation, index) => validation.blocking || validation.dateNeedsReview || entertainmentReviews[index]).length;
+  const needsDetails = drafts.filter(({ receipt }, index) => !draftReceiptReadyToSave(receipt, validations[index]) || receiptForSaving(receipt, validations[index]).taxUse === "Review" || entertainmentReviews[index]).length;
+  const needsCorrection = drafts.some(({ receipt }, index) => !draftReceiptReadyToSave(receipt, validations[index]));
   const dateReviewCount = validations.filter((validation) => validation.dateNeedsReview).length;
   const entertainmentReviewCount = entertainmentReviews.filter(Boolean).length;
   return <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pdf-review-title" onMouseDown={(event) => { if (!processing && event.target === event.currentTarget) onClose(); }}><div className="modal pdf-review-modal">
     <div className="modal-head"><div><span className="pill"><FileText /> PDF receipt split</span><h2 id="pdf-review-title">{drafts.length} separate receipt{drafts.length === 1 ? "" : "s"} detected</h2><p>AMS has cut and classified the file. Review the highlighted details, then save each slip as its own PDF.</p></div><button className="icon-btn modal-close" onClick={onClose} disabled={processing} aria-label="Close"><X /></button></div>
+    <EntryLegend />
     <div className="pdf-review-summary"><article><ScanLine /><span>Detected<strong>{drafts.length} slips</strong></span></article><article><Sparkles /><span>Auto-classified<strong>{categorised} of {drafts.length}</strong></span></article><article className={needsDetails ? "warning" : "ready"}>{needsDetails ? <AlertCircle /> : <Check />}<span>Need review<strong>{needsDetails}</strong></span></article></div>
+    {drafts.some(({ receipt }) => receipt.entity !== "personal") && <ReceiptTaxRuleNote />}
     <div className="pdf-review-note"><AlertCircle /> OCR and auto-splitting may be wrong. Split a combined page below; do not save until each preview contains exactly one receipt. Business tax use starts at Review. PDF evidence is stored in this browser; export a backup from Audit Pack.</div>
     <div className="pdf-split-control"><label>Split position <input type="range" min="20" max="80" value={splitPercent} onChange={(event) => setSplitPercent(Number(event.target.value))} /> {splitPercent}%</label><small>Use horizontal for receipts stacked top-to-bottom, vertical for side-by-side receipts.</small></div>
     <div className="pdf-draft-list">{drafts.map(({ receipt, region }, index) => {
       const validation = validations[index];
-      return <section id={`pdf-receipt-${index + 1}`} className={`pdf-draft-card ${validation.blocking ? "invalid" : validation.dateNeedsReview || entertainmentReviews[index] ? "needs-review" : ""}`} key={receipt.id}>
+      const invalid = !draftReceiptReadyToSave(receipt, validation);
+      const pending = receiptForSaving(receipt, validation).taxUse === "Review" || entertainmentReviews[index];
+      return <section id={`pdf-receipt-${index + 1}`} className={`pdf-draft-card ${invalid ? "invalid" : pending ? "needs-review" : ""}`} key={receipt.id}>
       <div className="pdf-preview">{/* The preview is a browser-local data URL, not a remotely optimizable image. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={region.preview} alt={`PDF page ${region.page}, receipt ${index + 1}`} /><span>Page {region.page} · slip {index + 1}</span></div>
-      <div className="pdf-draft-fields"><div className="pdf-card-head"><div><strong>Receipt {index + 1}</strong><span className={`pdf-auto-chip ${receipt.category === "Others" ? "review" : "ready"}`}><Sparkles /> {receipt.category === "Others" ? "Choose category" : `${receipt.confidence}% category match`}</span></div><button type="button" onClick={() => onRemove(index)} disabled={processing}>Remove</button></div>
-        <div className="form-row"><label>Merchant<input aria-invalid={!validation.merchantValid} value={receipt.merchant} maxLength={160} onChange={(event) => onChange(index, { ...receipt, merchant: event.target.value })} /></label><label>Date<input type="date" value={isoDate(receipt.date)} onChange={(event) => onChange(index, { ...receipt, date: displayDate(event.target.value) })} /></label></div>
-        {!validation.dateValid && <small className="pdf-ocr-warning">Date was not detected. You can save now; this receipt will stay in Review until you add the printed date.</small>}
+      <div className="pdf-draft-fields"><div className="pdf-card-head"><div><strong>Receipt {index + 1}</strong><span className="pdf-auto-chip review"><Sparkles /> {receipt.category === "Others" ? "Choose category" : `${receipt.confidence}% category match`}</span></div><button type="button" onClick={() => onRemove(index)} disabled={processing}>Remove</button></div>
+        <div className="form-row"><label>Merchant<CheckedInput check={textEntryCheck(receipt.merchant, { required: true })} value={receipt.merchant} maxLength={160} onChange={(event) => onChange(index, { ...receipt, merchant: event.target.value })} /></label><label>Date<CheckedDateInput check={receiptDateCheck(receipt, validation)} value={isoDate(receipt.date)} onValueChange={(value) => onChange(index, { ...receipt, date: value ? displayDate(value) : "" })} /></label></div>
+        {!receipt.date && <small className="pdf-ocr-warning">Date was not detected. You can save now; this receipt will stay in Review until you add the printed date.</small>}
         {validation.dateLooksUnusual && <small className="pdf-ocr-warning">This year looks unusually old. Verify the printed year; AMS will keep this receipt in Review.</small>}
-        <div className="form-row"><label>Gross amount (RM)<input aria-invalid={!validation.amountValid} type="number" min="0.01" step="0.01" value={receipt.amount || ""} onChange={(event) => onChange(index, { ...receipt, amount: Number(event.target.value) })} /></label><label>Category<select value={receipt.category} onChange={(event) => onChange(index, applyInsuranceEntertainmentRules(receipt, { category: event.target.value as Category }))}>{categories.map((category) => <option key={category} value={category}>{category === "Toll Fee" ? "Toll & Parking" : category}</option>)}</select></label></div>
-        {validation.blocking && <small className="pdf-blocking-warning">Add a valid merchant and amount before saving this receipt.</small>}
-        {isSoleProprietorEntertainment(receipt.entity, receipt.category) ? <InsuranceEntertainmentFields receipt={receipt} compact onChange={(next) => onChange(index, next)} /> : <><div className="form-row"><label>Tax treatment<select value={receipt.taxUse} onChange={(event) => onChange(index, { ...receipt, taxUse: event.target.value as Receipt["taxUse"] })}>{receipt.entity === "personal" ? <><option value="Personal">Personal</option><option value="Relief">Potential relief</option><option value="Review">Review</option></> : <><option value="Review">Review</option><option value="Business">Business</option><option value="Personal">Personal / non-deductible</option></>}</select></label>{receipt.entity !== "personal" && <label>Business use %<input type="number" min="0" max="100" value={receipt.businessUse} onChange={(event) => onChange(index, { ...receipt, businessUse: Number(event.target.value) })} /></label>}</div>{receipt.entity !== "personal" && <label>Business purpose<input value={receipt.businessPurpose || ""} maxLength={500} onChange={(event) => onChange(index, { ...receipt, businessPurpose: event.target.value })} placeholder="Required before posting to accounts" /></label>}</>}
+        <div className="form-row"><label>Gross amount (RM)<CheckedInput check={moneyEntryCheck(receipt.amount, { min: 0.01, required: true })} type="number" min="0.01" max="999999999.99" step="0.01" value={receipt.amount || ""} onChange={(event) => onChange(index, { ...receipt, amount: Number(event.target.value) })} /></label><label>Category<CheckedSelect check={verifyOriginal} value={receipt.category} onChange={(event) => onChange(index, applyInsuranceEntertainmentRules(receipt, { category: event.target.value as Category }))}>{categories.map((category) => <option key={category} value={category}>{category === "Toll Fee" ? "Toll & Parking" : category}</option>)}</CheckedSelect></label></div>
+        {invalid && <small className="pdf-blocking-warning">Correct the highlighted receipt fields before saving.</small>}
+        {isSoleProprietorEntertainment(receipt.entity, receipt.category) ? <InsuranceEntertainmentFields receipt={receipt} compact onChange={(next) => onChange(index, next)} /> : <><div className="form-row"><label>Tax treatment<CheckedSelect check={receipt.taxUse === "Personal" ? entryCheck("pass", "Not claimed for tax", "不列入扣税") : manualReview} value={receipt.taxUse} onChange={(event) => onChange(index, { ...receipt, taxUse: event.target.value as Receipt["taxUse"] })}>{receipt.entity === "personal" ? <><option value="Personal">Personal</option><option value="Relief">Potential relief</option><option value="Review">Review</option></> : <><option value="Review">Review</option><option value="Business">Business</option><option value="Personal">Personal / non-deductible</option></>}</CheckedSelect></label>{receipt.entity !== "personal" && receipt.taxUse === "Business" && <label>Business use %<CheckedInput check={receiptBusinessUseCheck(receipt)} type="number" min="0" max="100" step="0.01" value={receipt.businessUse} onChange={(event) => onChange(index, { ...receipt, businessUse: Number(event.target.value) })} /></label>}</div>{receipt.entity !== "personal" && <label>Business purpose<CheckedInput check={receiptPurposeCheck(receipt)} value={receipt.businessPurpose || ""} maxLength={500} onChange={(event) => onChange(index, { ...receipt, businessPurpose: event.target.value })} placeholder="Required before posting to accounts" /></label>}</>}
         <div className="pdf-card-actions"><button type="button" disabled={processing} onClick={() => onSplit(index, "horizontal", splitPercent)}>Split top / bottom</button><button type="button" disabled={processing} onClick={() => onSplit(index, "vertical", splitPercent)}>Split left / right</button></div>
       </div>
     </section>})}</div>
-    <div className="modal-actions"><span className={`save-explainer ${dateReviewCount || entertainmentReviewCount ? "warning" : ""}`}><FileText /> {dateReviewCount ? language === "zh" ? `${dateReviewCount} 张日期需确认；现在可以保存，系统会标记为待检查。` : `${dateReviewCount} dates need confirmation. You can save now; they will be marked Review.` : entertainmentReviewCount ? language === "zh" ? `${entertainmentReviewCount} 张保险业务餐饮需选择用途，未确认前不会自动扣税。` : `${entertainmentReviewCount} insurance meal${entertainmentReviewCount === 1 ? "" : "s"} need a purpose; no deduction is applied yet.` : "Amounts become clickable after saving"}</span><button className="secondary" disabled={processing} onClick={onClose}>Cancel</button><button className="primary" disabled={processing || !drafts.length} onClick={onSave}>{processing ? <LoaderCircle className="spinner-inline" /> : <Save />} Save {drafts.length} separate PDFs</button></div>
+    <div className="modal-actions"><span className={`save-explainer ${needsCorrection || dateReviewCount || entertainmentReviewCount ? "warning" : ""}`}><FileText /> {needsCorrection ? language === "zh" ? "请先更正红色栏位，再保存单据。" : "Correct the red fields before saving." : dateReviewCount ? language === "zh" ? `${dateReviewCount} 张日期需确认；现在可以保存，系统会标记为待检查。` : `${dateReviewCount} dates need confirmation. You can save now; they will be marked Review.` : entertainmentReviewCount ? language === "zh" ? `${entertainmentReviewCount} 张保险业务餐饮需选择用途，未确认前不会自动扣税。` : `${entertainmentReviewCount} insurance meal${entertainmentReviewCount === 1 ? "" : "s"} need a purpose; no deduction is applied yet.` : "Amounts become clickable after saving"}</span><button className="secondary" disabled={processing} onClick={onClose}>Cancel</button><button className="primary" disabled={processing || !drafts.length} onClick={onSave}>{processing ? <LoaderCircle className="spinner-inline" /> : <Save />} Save {drafts.length} separate PDFs</button></div>
   </div></div>;
 }
 
-function UploadModal({ entity, draft, setDraft, processing, progress, fileRef, onFile, onClose, onSave }: { entity: Entity; draft: Receipt | null; setDraft: (r: Receipt) => void; processing: boolean; progress: number; fileRef: React.RefObject<HTMLInputElement | null>; onFile: (f: File) => void; onClose: () => void; onSave: (e: FormEvent) => void }) {
+function UploadModal({ entity, companyName, draft, setDraft, processing, progress, fileRef, onFile, onClose, onSave }: { entity: Entity; companyName: string; draft: Receipt | null; setDraft: (r: Receipt) => void; processing: boolean; progress: number; fileRef: React.RefObject<HTMLInputElement | null>; onFile: (f: File) => void; onClose: () => void; onSave: (e: FormEvent) => void }) {
   useModalEscape(onClose);
   const personalCategories: Category[] = ["Medical", "Lifestyle", "Education", "Insurance", "EPF & SOCSO", "Zakat", "Food & Beverage", "Stationery", "Petrol", "Toll Fee", "Entertainment", "Mobile", "Others"];
   const businessCategories: Category[] = ["Food & Beverage", "Stationery", "Petrol", "Toll Fee", "Mobile", "Entertainment", "Office Rent", "Software & Subscriptions", "Professional Fees", "Advertising & Marketing", "Utilities", "Others"];
-  const draftAccount = (draft?.entity || entity) === "personal" ? "Sim Lip Geap · Personal" : (draft?.entity || entity) === "company" ? "Solver Academy · Sdn. Bhd." : "Sim Lip Geap · Sole proprietor";
+  const draftAccount = (draft?.entity || entity) === "personal" ? "Sim Lip Geap · Personal" : (draft?.entity || entity) === "company" ? companyName : "Sim Lip Geap · Sole proprietor";
   const insuranceEntertainment = Boolean(draft && isSoleProprietorEntertainment(draft.entity, draft.category));
+  const validation = draft ? validateReceiptDraft(draft) : null;
   return <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="upload-title" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><div className="modal">
-    <div className="modal-head"><div><span className="pill"><Sparkles /> {draftAccount}</span><h2 id="upload-title">{draft ? "Review receipt" : "Upload receipts"}</h2><p>{draft ? "Confirm the extracted details before saving." : "Upload one file — AMS will separate and organise the receipts inside it."}</p></div><button className="icon-btn modal-close" onClick={onClose} aria-label="Close"><X /></button></div>
+    <div className="modal-head"><div><span className="pill"><Sparkles /> {(draft?.entity || entity) === "company" ? <span className="company-name" translate="no">{draftAccount}</span> : draftAccount}</span><h2 id="upload-title">{draft ? "Review receipt" : "Upload receipts"}</h2><p>{draft ? "Confirm the extracted details before saving." : "Upload one file — AMS will separate and organise the receipts inside it."}</p></div><button className="icon-btn modal-close" onClick={onClose} aria-label="Close"><X /></button></div>
     {!draft && <div className="upload-flow"><span className="active"><b>1</b> Upload</span><ChevronRight /><span><b>2</b> Auto split & classify</span><ChevronRight /><span><b>3</b> Save & click amount</span></div>}
     {!draft ? <button className={`dropzone ${processing ? "processing" : ""}`} disabled={processing} onClick={() => fileRef.current?.click()} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const file = e.dataTransfer.files[0]; if (file) onFile(file); }}>
       <input ref={fileRef} type="file" accept="application/pdf,.pdf,image/png,image/jpeg,image/webp" hidden onChange={(e) => { if (e.target.files?.[0]) onFile(e.target.files[0]); e.target.value = ""; }} />
       {processing ? <><LoaderCircle className="spinner" /><strong>Splitting and reading your receipts…</strong><span>Detecting each slip, merchant, date, amount and category</span><div className="progress"><i style={{ width: `${progress}%` }}></i></div><small>{progress}% complete</small></> : <><span className="upload-icon"><Paperclip /></span><strong>Drop one PDF with one or many receipts</strong><span>or click to choose PDF / receipt photo</span><small>Automatic top-to-bottom, side-by-side and multi-page splitting · no app-set page or file-size limit</small></>}
     </button> : <form onSubmit={onSave} className="receipt-form">
+      <EntryLegend />
+      {draft.entity !== "personal" && <ReceiptTaxRuleNote />}
       <div className="detected"><span><Check /></span><div><strong>{draft.entity === "personal" ? "Personal account detected" : draft.entity === "company" ? "Sdn. Bhd. account detected" : "Sole proprietor account detected"}</strong><small>{draft.confidence}% category confidence · Please confirm</small></div></div>
-      <div className="form-row"><label>Merchant<input maxLength={160} value={draft.merchant} onChange={(e) => setDraft({ ...draft, merchant: e.target.value })} required /></label><label>Receipt date<input type="date" value={isoDate(draft.date)} onChange={(e) => setDraft({ ...draft, date: displayDate(e.target.value) })} required /></label></div>
-      <div className="form-row"><label>Amount (RM)<input type="number" step="0.01" min="0.01" max="999999999.99" value={draft.amount} onChange={(e) => setDraft({ ...draft, amount: Number(e.target.value) })} required /></label><label>Category<select value={draft.category} onChange={(e) => setDraft(applyInsuranceEntertainmentRules(draft, { category: e.target.value as Category }))}>{(draft.entity === "personal" ? personalCategories : businessCategories).map((category) => <option key={category} value={category}>{category === "Toll Fee" ? "Toll & Parking" : category}</option>)}</select></label></div>
-      {draft.entity !== "personal" && <label>Paid from / liability<select value={draft.paymentAccountCode || "1010"} onChange={(e) => setDraft({ ...draft, paymentAccountCode: e.target.value })}>
+      <div className="form-row"><label>Merchant<CheckedInput check={textEntryCheck(draft.merchant, { required: true })} maxLength={160} value={draft.merchant} onChange={(e) => setDraft({ ...draft, merchant: e.target.value })} required /></label><label>Receipt date<CheckedDateInput check={receiptDateCheck(draft, validation ?? undefined)} value={isoDate(draft.date)} onValueChange={(value) => setDraft({ ...draft, date: value ? displayDate(value) : "" })} required /></label></div>
+      <div className="form-row"><label>Amount (RM)<CheckedInput check={moneyEntryCheck(draft.amount, { min: 0.01, required: true })} type="number" step="0.01" min="0.01" max="999999999.99" value={draft.amount || ""} onChange={(e) => setDraft({ ...draft, amount: Number(e.target.value) })} required /></label><label>Category<CheckedSelect check={verifyOriginal} value={draft.category} onChange={(e) => setDraft(applyInsuranceEntertainmentRules(draft, { category: e.target.value as Category }))}>{(draft.entity === "personal" ? personalCategories : businessCategories).map((category) => <option key={category} value={category}>{category === "Toll Fee" ? "Toll & Parking" : category}</option>)}</CheckedSelect></label></div>
+      {draft.entity !== "personal" && <label>Paid from / liability<CheckedSelect check={verifyOriginal} value={draft.paymentAccountCode || "1010"} onChange={(e) => setDraft({ ...draft, paymentAccountCode: e.target.value })}>
         <option value="1010">Business bank account</option><option value="1000">Cash on hand</option><option value="2000">Trade payables (not paid yet)</option><option value={draft.entity === "company" ? "2600" : "3000"}>{draft.entity === "company" ? "Paid by director" : "Paid personally by owner"}</option>
-      </select></label>}
-      {insuranceEntertainment ? <><InsuranceEntertainmentFields receipt={draft} onChange={setDraft} /><label>MyInvois UUID (optional)<input maxLength={160} value={draft.myInvoisUuid || ""} onChange={(e) => setDraft({ ...draft, myInvoisUuid: e.target.value })} placeholder="MyInvois document UUID" /></label></> : <><label>Tax treatment<div className={`segmented ${draft.entity === "personal" ? "" : "four"}`}>{(draft.entity === "personal" ? ["Relief", "Personal", "Review"] as const : ["Business", "Personal", "Review"] as const).map((value) => <button type="button" className={draft.taxUse === value ? "active" : ""} onClick={() => setDraft({ ...draft, taxUse: value, businessUse: value === "Business" ? Math.max(draft.businessUse, 1) : draft.businessUse })} key={value}>{value}</button>)}</div></label>{draft.taxUse === "Business" && <><div className="form-row"><label>Business use<input type="range" min="1" max="100" value={Math.max(1, draft.businessUse)} onChange={(e) => setDraft({ ...draft, businessUse: Number(e.target.value) })} /><span className="range-value">{Math.max(1, draft.businessUse)}% · claimable {currency(draft.amount * Math.max(1, draft.businessUse) / 100)}</span></label><label>MyInvois UUID (optional)<input maxLength={160} value={draft.myInvoisUuid || ""} onChange={(e) => setDraft({ ...draft, myInvoisUuid: e.target.value })} placeholder="MyInvois document UUID" /></label></div><label>Business purpose<input maxLength={500} value={draft.businessPurpose || ""} onChange={(e) => setDraft({ ...draft, businessPurpose: e.target.value })} placeholder="Required before posting, e.g. client visit" /></label></>}</>}
-      <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" type="submit"><Check /> Save to {draftAccount}</button></div>
+      </CheckedSelect></label>}
+      {insuranceEntertainment ? <><InsuranceEntertainmentFields receipt={draft} onChange={setDraft} /><label>MyInvois UUID (optional)<CheckedInput check={draft.myInvoisUuid?.trim() ? notVerifiedByHasIl : notEntered} maxLength={160} value={draft.myInvoisUuid || ""} onChange={(e) => setDraft({ ...draft, myInvoisUuid: e.target.value })} placeholder="MyInvois document UUID" /></label></> : <><label>Tax treatment<div className={`segmented ${draft.entity === "personal" ? "" : "four"}`}>{(draft.entity === "personal" ? ["Relief", "Personal", "Review"] as const : ["Business", "Personal", "Review"] as const).map((value) => <button type="button" className={draft.taxUse === value ? "active" : ""} onClick={() => setDraft({ ...draft, taxUse: value, businessUse: value === "Business" ? Math.max(draft.businessUse, 1) : draft.businessUse })} key={value}>{value}</button>)}</div><EntryFeedback check={draft.taxUse === "Personal" ? entryCheck("pass", "Not claimed for tax", "不列入扣税") : manualReview} /></label>{draft.taxUse === "Business" && <><div className="form-row"><label>Business use<CheckedInput check={receiptBusinessUseCheck(draft)} type="range" min="1" max="100" value={Math.max(1, draft.businessUse)} onChange={(e) => setDraft({ ...draft, businessUse: Number(e.target.value) })} /><span className="range-value">{Math.max(1, draft.businessUse)}% · claimable {currency(draft.amount * Math.max(1, draft.businessUse) / 100)}</span></label><label>MyInvois UUID (optional)<CheckedInput check={draft.myInvoisUuid?.trim() ? notVerifiedByHasIl : notEntered} maxLength={160} value={draft.myInvoisUuid || ""} onChange={(e) => setDraft({ ...draft, myInvoisUuid: e.target.value })} placeholder="MyInvois document UUID" /></label></div><label>Business purpose<CheckedInput check={receiptPurposeCheck(draft)} maxLength={500} value={draft.businessPurpose || ""} onChange={(e) => setDraft({ ...draft, businessPurpose: e.target.value })} placeholder="Required before posting, e.g. client visit" /></label></>}</>}
+      <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" type="submit"><Check /> {(draft.entity === "company") ? "Save receipt" : <>Save to {draftAccount}</>}</button></div>
     </form>}
   </div></div>;
 }
