@@ -48,6 +48,7 @@ import {
   Wifi,
   X,
 } from "lucide-react";
+import Link from "next/link";
 import { CSSProperties, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CompanyAccounting, { CompanyAccountingView } from "./components/company-accounting";
 import CompanyBooksWorkspace from "./components/company-books-workspace";
@@ -1158,6 +1159,10 @@ export default function Home() {
           <div><p className="eyebrow">{isPersonal ? "SIM LIP GEAP · PERSONAL · FORM BE" : isCompany ? <><span className="company-name" translate="no">{companyName}</span> · MPERS · FORM C</> : "SIM LIP GEAP · SOLE PROPRIETOR · FORM B"}</p><h1>{tab === "overview" ? (isCompany ? "Company overview" : "Good morning, Sim") : tab === "company-books" ? "Company books" : tab === "receipts" ? selectedCategory ? `${selectedCategory === "Toll Fee" ? "Toll & Parking" : selectedCategory} receipts` : `${currentAccountLabel} receipts` : tab === "bank" ? "Bank reconciliation" : tab === "myinvois" ? "MyInvois records" : tab === "ledger" ? "General Ledger & Trial Balance" : tab === "pl" ? "Profit & Loss" : tab === "balance" ? "Balance Sheet" : tab === "cashflow" ? "Cash Flow Statement" : tab === "compliance" ? "LHDN Compliance Centre" : tab === "filing" ? `Borang ${currentForm} information checklist` : tab === "stamp" ? "Stamp Duty" : tab === "audit" ? "Seven-year Audit Pack" : isPersonal ? "Tax-ready summary" : isCompany ? "Form C tax computation" : "Form B tax summary"}</h1></div>
           <div className="header-actions"><div className="language-switch" role="group" aria-label="Language"><Languages /><button className={language === "zh" ? "active" : ""} aria-pressed={language === "zh"} onClick={() => setLanguage("zh")}>中文</button><button className={language === "en" ? "active" : ""} aria-pressed={language === "en"} onClick={() => setLanguage("en")}>EN</button></div><button className="icon-btn" aria-label="Notifications"><Bell /></button><button className="primary" onClick={() => setUploadOpen(true)}><Plus /> Upload receipt</button></div>
         </header>
+
+        {tab === "overview" && <div className="demo-entry-wrap"><Link className="demo-entry" href={{ pathname: "/demo", query: { account: entity === "business" ? "enterprise" : entity, lang: language } }} target="_blank" rel="noopener noreferrer" translate="no">
+          <Sparkles aria-hidden /><span><strong>{language === "zh" ? "体验示范数据" : "Explore demo accounts"}</strong><small>{language === "zh" ? "个人、Enterprise、Sdn. Bhd. · 在新标签页打开" : "Personal, Enterprise and Sdn. Bhd. · opens in a new tab"}</small></span><ArrowUpRight aria-hidden />
+        </Link></div>}
 
         {tab === "company-books" && isCompany && <CompanyBooksWorkspace companyName={companyName} language={language} onNavigate={navigate} />}
 

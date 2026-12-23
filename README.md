@@ -8,7 +8,7 @@ AMS Malaysia is a bilingual receipt, accounting and Malaysian tax-preparation wo
 
 ## Company accounting
 
-Open **Company books** for the bilingual bookkeeping checklist, reporting shortcuts and a separate, read-only example company. Formal accounts start empty; known journals from the old built-in example (and reversals of those fixtures) remain in legacy browser storage but are excluded from formal reports and exports. The example is never posted to a business account.
+Open **Company books** for the bilingual bookkeeping checklist and reporting shortcuts. Select **Explore demo accounts** on the overview for separate, read-only Personal (Form BE), Enterprise (Form B), and Sdn. Bhd. (Form C) samples. Demo categories, individual receipt PDFs, business ledgers, financial statements and tax checklists use only fictional data. No demo data is stored in, posted to, or exported with an actual account. Formal accounts start empty; known journals from the old built-in example (and reversals of those fixtures) remain in legacy browser storage but are excluded from formal reports and exports.
 
 Use **Edit company name** on the company overview to change the label in this browser. Renaming does not change the company account key or the receipts, journals and Form C checklist already stored under it.
 
